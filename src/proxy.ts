@@ -901,6 +901,36 @@ export async function proxy(req: NextRequest) {
     return rewriteToBlocked("Forbidden", 403);
   }
 
+  // Anonymous form-encoded POSTs to page routes are never ours. Every
+  // form on the site submits through JavaScript, which carries a
+  // Next-Action header; a multipart or urlencoded POST without one is a
+  // scanner throwing an upload exploit at a random path (a POST to
+  // "/RSC/<junk>.txt" landed on the [vanityname]/[slug] page, Next tried
+  // to read the body as a form action and undici threw "Failed to parse
+  // body as FormData" into Sentinel as a 500). Answer 400 here so the
+  // app never sees it. Signed-in users are left alone.
+  if (
+    !hasSessionCookie &&
+    (req.method === "POST" || req.method === "PUT" || req.method === "PATCH") &&
+    !req.headers.get("Next-Action") &&
+    !pathname.startsWith("/api/") &&
+    !pathname.startsWith("/_next/")
+  ) {
+    const contentType = (req.headers.get("content-type") || "").toLowerCase();
+    if (contentType.startsWith("multipart/form-data") || contentType.startsWith("application/x-www-form-urlencoded")) {
+      if (!isLocalhostIP(clientIP)) {
+        recordSuspiciousRequest(clientIP, `Form-encoded ${req.method} to a page without a server action (${contentType.slice(0, 40)})`, {
+          path: pathname,
+          userAgent,
+        });
+      }
+      return new NextResponse("Bad Request", {
+        status: 400,
+        headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" },
+      });
+    }
+  }
+
   // Distinct-record enumeration across /api/* (see trackRecordEnumeration).
   if (!pathname.startsWith("/api/internal/") && !isLocalhostIP(clientIP)) {
     const verdict = trackRecordEnumeration(`${hasSessionCookie ? "sess" : "anon"}:${clientIP}`, pathname, hasSessionCookie, userAgent);

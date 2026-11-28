@@ -44,13 +44,22 @@ const PROVIDER_SYNC_ENDPOINTS: Record<string, string> = {
 };
 
 export async function POST(req: NextRequest) {
+  // Kept outside the try so the catch can say which action failed. The
+  // body stream is consumed by req.json(); cloning it again in the catch
+  // threw "TypeError: unusable" from undici, which replaced the real
+  // error in the log and in Sentinel with a second, meaningless one.
+  let bodyHint: { action?: unknown; projectId?: unknown; pledgeIds?: unknown } = {};
   try {
     const session = await auth();
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const body = await req.json();
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object") {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
+    bodyHint = body as typeof bodyHint;
     const { action, pledgeIds: rawPledgeIds, sendToAll, projectId, idempotencyKey } = bulkActionSchema.parse(body);
 
     // For non-survey actions, pledgeIds is required
@@ -247,11 +256,19 @@ export async function POST(req: NextRequest) {
       }
 
       case "lock_orders": {
-        // Update survey to locked status
-        await db.survey.update({
+        // Update survey to locked status. A campaign with no survey yet
+        // has nothing to lock; say so instead of letting Prisma's
+        // "No record was found for an update" surface as a 500.
+        const locked = await db.survey.updateMany({
           where: { projectId },
           data: { status: "LOCKED", lockedAt: new Date() },
         });
+        if (locked.count === 0) {
+          return NextResponse.json(
+            { error: "This campaign has no survey to lock yet. Build and send the survey in Pledge Manager first." },
+            { status: 400 }
+          );
+        }
 
         // Log activity
         await db.fulfillmentActivity.create({
@@ -717,7 +734,6 @@ export async function POST(req: NextRequest) {
     }
     // The message alone ("Failed to perform bulk action") reached the
     // error log with no action, no stack and no count — undiagnosable.
-    const bodyHint = await req.clone().json().catch(() => ({})) as { action?: unknown; projectId?: unknown; pledgeIds?: unknown };
     backersLogger.error(
       {
         err: error instanceof Error ? { message: error.message, name: error.name, stack: error.stack } : String(error),
