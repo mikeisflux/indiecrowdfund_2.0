@@ -49,3 +49,4 @@ next-env.d.ts
 .next-new
 .next-backup-*
 .next-verify
+.claude/settings.local.json

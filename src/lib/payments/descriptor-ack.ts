@@ -8,14 +8,25 @@
 /** What shows on the cardholder's statement for DivinityCoin charges. */
 export const STATEMENT_DESCRIPTOR = "DIVINITYPAY";
 
-/** What the backer must type. Compared case-insensitively, spaces ignored. */
+/** What the backer must type. Compared case-insensitively; spaces and punctuation ignored. */
 export const DESCRIPTOR_TYPED_VALUE = "DivinityPay";
 
 export const DESCRIPTOR_ACK_STATEMENT =
   "I acknowledge and confirm that the charge will appear on my bill as DIVINITYPAY and my IP address will be logged to support this charge.";
 
+/**
+ * Only the letters matter. Phone keyboards add a space, a trailing full
+ * stop or a hyphen on their own ("Divinity Pay.", "Divinity-pay"), and a
+ * backer who typed the word is a backer who typed the word. Case has
+ * never mattered either; a quarter of acknowledgements arrive as
+ * DIVINITYPAY or divinitypay.
+ */
+export function normalizeDescriptorTyped(typed: string): string {
+  return typed.replace(/[^a-z]/gi, "").toLowerCase();
+}
+
 export function descriptorTypedMatches(typed: string): boolean {
-  return typed.replace(/\s+/g, "").toLowerCase() === DESCRIPTOR_TYPED_VALUE.toLowerCase();
+  return normalizeDescriptorTyped(typed) === normalizeDescriptorTyped(DESCRIPTOR_TYPED_VALUE);
 }
 
 /** Shape stored at Pledge.metadata.descriptorAck. */

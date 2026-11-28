@@ -18,6 +18,14 @@ import {
 // types the statement descriptor themselves, and the server records it
 // with their IP and browser. Nothing that can run a charge is shown until
 // onAcknowledged fires.
+//
+// The button is never silently dead. It used to be disabled until the
+// typed text matched, and on phones the keyboard's autocorrect turned
+// "DivinityPay" into something else without the backer noticing: they
+// tapped "I acknowledge", nothing happened, and they gave up (a run of
+// FAILED mobile pledges with no acknowledgement on record, one of them
+// reported as "the confirmation button does nothing"). Now a tap with the
+// wrong text says exactly what was typed and what is expected.
 export function DescriptorAcknowledgement({
   pledgeId,
   surface,
@@ -30,17 +38,24 @@ export function DescriptorAcknowledgement({
   const [typed, setTyped] = useState("");
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState(false);
+  const [mismatch, setMismatch] = useState<string | null>(null);
 
   // A new pledge id means a new acknowledgement.
   useEffect(() => {
     setDone(false);
     setTyped("");
+    setMismatch(null);
   }, [pledgeId]);
 
   const matches = descriptorTypedMatches(typed);
 
   const confirm = async () => {
-    if (!pledgeId || !matches || saving) return;
+    if (!pledgeId || saving) return;
+    if (!matches) {
+      setMismatch(typed.trim());
+      return;
+    }
+    setMismatch(null);
     setSaving(true);
     try {
       const res = await apiFetch(`/api/pledges/${pledgeId}/acknowledge-descriptor`, {
@@ -93,8 +108,12 @@ export function DescriptorAcknowledgement({
         <div className="flex gap-2">
           <Input
             id="descriptor-ack-input"
+            name="statement-descriptor"
             value={typed}
-            onChange={(e) => setTyped(e.target.value)}
+            onChange={(e) => {
+              setTyped(e.target.value);
+              if (mismatch) setMismatch(null);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
                 e.preventDefault();
@@ -102,23 +121,40 @@ export function DescriptorAcknowledgement({
               }
             }}
             placeholder={DESCRIPTOR_TYPED_VALUE}
+            // Phone keyboards must not "fix" the word: no autocorrect, no
+            // capitalisation, no predictive text. inputMode/enterKeyHint
+            // keep the plain keyboard with a Done key that submits.
             autoComplete="off"
-            autoCapitalize="off"
+            autoCorrect="off"
+            autoCapitalize="none"
             spellCheck={false}
+            inputMode="text"
+            enterKeyHint="done"
             className={`font-mono bg-white dark:bg-background border-red-400 focus-visible:ring-red-500 ${matches ? "border-emerald-500" : ""}`}
             aria-invalid={typed.length > 0 && !matches}
+            aria-describedby="descriptor-ack-hint"
             disabled={!pledgeId || saving}
           />
           <Button
             type="button"
             onClick={confirm}
-            disabled={!pledgeId || !matches || saving}
+            disabled={!pledgeId || typed.trim().length === 0 || saving}
             className="bg-red-700 hover:bg-red-800 text-white shrink-0"
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : "I acknowledge"}
           </Button>
         </div>
-        <p className="text-xs text-red-700 dark:text-red-300">
+        {mismatch !== null && (
+          <p
+            role="alert"
+            className="rounded-md border border-red-400 bg-white dark:bg-red-950/60 px-3 py-2 text-sm text-red-800 dark:text-red-200"
+          >
+            You typed <span className="font-mono font-bold">&ldquo;{mismatch || " "}&rdquo;</span>. Please type{" "}
+            <span className="font-mono font-bold">{DESCRIPTOR_TYPED_VALUE}</span> (capitals and spaces don&apos;t
+            matter). If your keyboard keeps changing it, turn off autocorrect or paste it in.
+          </p>
+        )}
+        <p id="descriptor-ack-hint" className="text-xs text-red-700 dark:text-red-300">
           Your card statement will show <span className="font-mono font-bold">{STATEMENT_DESCRIPTOR}</span>.
           {!pledgeId ? " Setting up your pledge…" : typed.length > 0 && !matches ? " That doesn't match yet." : ""}
         </p>

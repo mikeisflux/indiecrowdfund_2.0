@@ -300,10 +300,12 @@ export function PaymentStep({
               ) : (
                 // Same gate as the Stripe/Whop forms: the Grant Program
                 // acknowledgment has to be ticked before a payment surface
-                // that can complete a charge is shown.
+                // that can complete a charge is shown. The checkbox lives in
+                // the order summary, which sits beside this on a desktop and
+                // BELOW it on a phone, so don't say "above".
                 <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
                   {descriptorAcknowledged
-                    ? "Please agree to the terms above to continue to secure payment."
+                    ? "One more step: tick the “I understand that rewards or reimbursements aren’t guaranteed” box in the order summary to continue to secure payment."
                     : "Confirm the statement descriptor above to continue to secure payment."}
                 </div>
               )
