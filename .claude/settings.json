@@ -1,4 +1,10 @@
 {
+  "permissions": {
+    "allow": [
+      "mcp__Shopify_MCP",
+      "mcp__Shopify"
+    ]
+  },
   "instructions": [
     "ALWAYS check prisma/schema.prisma for correct model and field names before writing database queries",
     "VERIFY API ENDPOINTS EXIST before adding frontend code that calls them - check src/app/api/... Never create fetch calls to non-existent endpoints",
