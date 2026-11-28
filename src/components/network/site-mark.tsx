@@ -63,6 +63,23 @@ export function SiteMark({ site, size = 32 }: { site: NetworkSite; size?: number
           </text>
         </svg>
       );
+    case "forevercomiccon":
+      // Their app icon: amber gradient tile, dark inset, amber F.
+      return (
+        <svg {...common}>
+          <defs>
+            <linearGradient id={`fcc-${size}`} x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stopColor="#ffe08a" />
+              <stop offset="1" stopColor="#ff9a3c" />
+            </linearGradient>
+          </defs>
+          <rect width="32" height="32" rx="8" fill={`url(#fcc-${size})`} />
+          <rect x="9" y="9" width="14" height="14" rx="3" fill="#2a2016" />
+          <text x="16" y="21" textAnchor="middle" fontFamily="Inter,Arial,sans-serif" fontWeight="800" fontSize="11" fill={accent}>
+            F
+          </text>
+        </svg>
+      );
     case "nsfwcomix":
       return (
         <svg {...common}>

@@ -74,10 +74,10 @@ production code:
 
 - **ImpositionPDF** – URL (the repo only mentions impositionpdf.com in email addresses)
 - **Divinity Payments** – tagline and colours (the divinitycoin repo holds a spec for a different product)
-- **PlayTime** – URL (repo has a design handoff only, no domain)
-- **ForeverComicCon** – URL, tagline and colours (no repo; the ftff repo is "For The Fans Fest")
+- **ForeverComicCon** – URL only (the corematrix repo reads it from an env var); colours, tagline and the "F" tile icon are from that repo
 
 Divinity Comics' colours come from its live Shopify theme settings.
+PlayTime's URL (playtimetcg.com) was confirmed by the owner.
 
 ## Where it runs on IndieCrowdfund itself
 
