@@ -1,0 +1,92 @@
+# Network ad banner
+
+One banner, hosted on IndieCrowdfund, that advertises every site in the
+Divinity Comics network and can be dropped into any of them with one tag.
+
+Sites: IndieCrowdfund, Divinity Comics, NSFWComix (18+), LetterMyComic,
+Printing Comics, ImpositionPDF, Comic Bistro, Divinity Payments, PlayTime
+(18+), ForeverComicCon.
+
+## Paste this on a site
+
+```html
+<script src="https://indiecrowdfund.com/embed/network.js" async
+        data-layout="strip" data-theme="dark"></script>
+```
+
+The tag replaces itself with an iframe of the banner and keeps the iframe's
+height in step with the content. The host site's own entry is left out
+automatically from the page's hostname. Admin → Network Banner builds the
+tag for any site, layout and theme, with a live preview.
+
+Options (as `data-*` on the script tag, or query params on the iframe URL):
+
+| Option | Values | Default |
+| --- | --- | --- |
+| `layout` | `strip` (footer bar), `grid` (cards with blurbs), `spotlight` (one site at a time, rotating, 728×90) | `strip` |
+| `theme` | `dark`, `light` | `dark` |
+| `exclude` | comma-separated site ids | the host site |
+| `only` | comma-separated site ids, in that order | all |
+| `adult` | `1` to include NSFWComix and PlayTime | off |
+| `from` | utm_source for clicks | the host site id or hostname |
+| `rotate` | seconds per site in spotlight | `7` |
+| `heading` | `0` to hide "More from the…" | shown |
+| `max-width` | CSS width for the frame (script tag only) | `100%` |
+
+To put the banner inside an existing element instead of where the script
+sits, give the element `data-icf-network` and the same `data-*` options.
+
+Places that strip scripts (page builders, Shopify sections):
+
+```html
+<iframe src="https://indiecrowdfund.com/embed/network?layout=strip&theme=dark&exclude=divinitycomics&from=divinitycomics"
+        title="More from the Divinity Comics network" loading="lazy" scrolling="no"
+        style="width:100%;border:0;height:92px"></iframe>
+```
+
+A site that wants to draw the banner in its own markup can read
+`https://indiecrowdfund.com/api/network/sites` (JSON, CORS-open) and link
+to each entry's `clickUrl`.
+
+## How clicks are counted
+
+Every link goes to `https://indiecrowdfund.com/go/<site>?from=<host>`, which
+logs one line (`network click`, with site, from, referer, user agent) and
+302s to the site with `utm_source=<host>&utm_medium=network-banner&utm_campaign=divinity-network`.
+Count clicks from the pm2 log:
+
+```
+grep '"network click"' ~/.pm2/logs/indiecrowdfund-out*.log | jq -r '.site' | sort | uniq -c
+```
+
+## Editing the sites
+
+Everything the banner knows lives in `src/lib/network/sites.ts`: name, URL,
+tagline, blurb, audience, colours, monogram, 18+ flag. Edit, deploy, and
+the embed, the loader, the JSON, the redirect and our own footer strip all
+update. Marks are drawn in `src/components/network/site-mark.tsx`:
+LetterMyComic, ImpositionPDF and Comic Bistro are redrawn from their repo
+logos; the rest are lettermarks on the brand accent.
+
+Values marked `assumed` in that file could not be verified because the
+live site was unreachable from the build environment and the repo had no
+production code:
+
+- **ImpositionPDF** – URL (the repo only mentions impositionpdf.com in email addresses)
+- **Divinity Payments** – tagline and colours (the divinitycoin repo holds a spec for a different product)
+- **PlayTime** – URL (repo has a design handoff only, no domain)
+- **ForeverComicCon** – URL, tagline and colours (no repo; the ftff repo is "For The Fans Fest")
+
+Divinity Comics' colours come from its live Shopify theme settings.
+
+## Where it runs on IndieCrowdfund itself
+
+`src/components/footer.tsx` renders the strip above the copyright line in
+the site's own theme tokens, leaving IndieCrowdfund out.
+
+## Security
+
+`/embed/*` already has `frame-ancestors *` and no `X-Frame-Options` (the
+campaign widget needed the same). The banner reads no session, posts no
+forms, and every link breaks out to our origin in a new tab, so there is
+nothing on it worth clickjacking.
