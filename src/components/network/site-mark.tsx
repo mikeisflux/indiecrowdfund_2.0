@@ -47,11 +47,13 @@ export function SiteMark({ site, size = 32 }: { site: NetworkSite; size?: number
         </svg>
       );
     case "divinitypayments":
+      // Their icon.svg: blue tile, white bold D.
       return (
         <svg {...common}>
-          <rect width="32" height="32" rx="8" fill={bg} />
-          <path d="M16 5 L26 9 V16 C26 22 21.5 26 16 28 C10.5 26 6 22 6 16 V9 Z" fill={accent} />
-          <path d="M11.5 16.5 L14.5 19.5 L20.5 13" fill="none" stroke="#ffffff" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+          <rect width="32" height="32" rx="7" fill={accent} />
+          <text x="16" y="23" textAnchor="middle" fontFamily="Arial,Helvetica,sans-serif" fontWeight="700" fontSize="20" fill="#ffffff">
+            D
+          </text>
         </svg>
       );
     case "divinitycomics":

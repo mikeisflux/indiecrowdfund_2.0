@@ -68,16 +68,15 @@ update. Marks are drawn in `src/components/network/site-mark.tsx`:
 LetterMyComic, ImpositionPDF and Comic Bistro are redrawn from their repo
 logos; the rest are lettermarks on the brand accent.
 
-Values marked `assumed` in that file could not be verified because the
-live site was unreachable from the build environment and the repo had no
-production code:
+Sources, for the record:
 
-- **ImpositionPDF** – URL (the repo only mentions impositionpdf.com in email addresses)
-- **Divinity Payments** – tagline and colours (the divinitycoin repo holds a spec for a different product)
-- **ForeverComicCon** – URL only (the corematrix repo reads it from an env var); colours, tagline and the "F" tile icon are from that repo
+- **ForeverComicCon** – the corematrix repo (`claude/friendly-meitner-2f6eye` branch): colours, tagline and the "F" tile icon. The URL is the owner's.
+- **Divinity Payments** – the divinitycoin repo (`claude/embed-checkout-theme` branch): primary blue, the "D" icon and the hero line. That site brands its marketing pages "DivinityCoin" and only the hosted checkout "Divinity Payments"; the banner uses the latter at the owner's request.
+- **Divinity Comics** – live Shopify theme settings.
+- **PlayTime**, **ImpositionPDF** – URLs confirmed by the owner; everything else from their repos.
+- Everyone else – their repo's globals.css / metadata / icon.
 
-Divinity Comics' colours come from its live Shopify theme settings.
-PlayTime's URL (playtimetcg.com) was confirmed by the owner.
+`assumed` on an entry means a field still has no source; none are flagged at the time of writing.
 
 ## Where it runs on IndieCrowdfund itself
 
