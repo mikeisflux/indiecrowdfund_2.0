@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { apiFetch } from "@/lib/fetch-utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter } from "@/components/ui/card";
+import { NetworkStrip } from "@/components/network/network-strip";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { Input } from "@/components/ui/input";
@@ -656,6 +657,11 @@ function DiscoverContent() {
             </Button>
           </div>
         )}
+      </section>
+
+      {/* Discover has no site footer, so the network strip sits here. */}
+      <section className="container pb-12">
+        <NetworkStrip />
       </section>
     </div>
   );

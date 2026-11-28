@@ -51,6 +51,7 @@ import {
 } from "@/components/project-details";
 import { CountdownTimer } from "@/components/ui/countdown-timer";
 import { BackToTop } from "@/components/back-to-top";
+import { NetworkStrip } from "@/components/network/network-strip";
 import { BannedStamp } from "@/components/ui/banned-stamp";
 import { EmbedDialog } from "@/components/project/embed-dialog";
 
@@ -1018,6 +1019,11 @@ export default function ProjectPage() {
           />
         )}
       </section>
+
+      {/* Campaign pages have no site footer, so the network strip sits here. */}
+      <div className="container pb-12">
+        <NetworkStrip />
+      </div>
 
       <BackToTop />
     </div>

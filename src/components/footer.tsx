@@ -1,25 +1,13 @@
 import Link from "next/link";
-import { NetworkBanner } from "@/components/network/network-banner";
-import { selectNetworkSites } from "@/lib/network/sites";
-
-// Our own copy of the network strip, drawn in the site's theme tokens so it
-// follows light/dark like everything else. Same component the other sites
-// frame; IndieCrowdfund leaves itself out.
-const FOOTER_PALETTE = {
-  bg: "hsl(var(--card))",
-  fg: "hsl(var(--card-foreground))",
-  muted: "hsl(var(--muted-foreground))",
-  border: "hsl(var(--border))",
-  chip: "hsl(var(--muted) / 0.5)",
-};
+import { NetworkStrip } from "@/components/network/network-strip";
 
 export function Footer() {
   return (
     <footer className="border-t py-12 bg-background">
       <div className="container">
-        <div className="mb-10">
-          <NetworkBanner sites={selectNetworkSites({ exclude: ["indiecrowdfund"] })} layout="strip" palette={FOOTER_PALETTE} from="indiecrowdfund" />
-        </div>
+        {/* Our own copy of the network banner, same component the other
+            sites frame; IndieCrowdfund leaves itself out. */}
+        <NetworkStrip className="mb-10" />
         <div className="grid gap-8 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5">
           <div>
             <h4 className="mb-4 font-semibold">IndieCrowdFund</h4>
