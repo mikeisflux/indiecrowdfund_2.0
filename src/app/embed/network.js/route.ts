@@ -10,7 +10,8 @@ import { NextResponse } from "next/server";
  * of /embed/network carrying the data-* options as query params, and
  * keeps the iframe's height in step with the banner's own height
  * messages. The host site's own entry is left out automatically from the
- * page's hostname, so the same tag works on every site unchanged.
+ * page's hostname, so the same tag works on every site unchanged. Every
+ * site shows, 18+ ones included; data-adult="0" leaves those out.
  *
  * Plain ES5-compatible JS, no dependencies: it has to run on a Shopify
  * theme, a WordPress page and a Vite app alike.

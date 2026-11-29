@@ -21,7 +21,7 @@ export default function NetworkBannerAdminPage() {
   const [host, setHost] = useState<NetworkSiteId | "other">("divinitycomics");
   const [layout, setLayout] = useState<Layout>("strip");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
-  const [adult, setAdult] = useState(false);
+  const [hideAdult, setHideAdult] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
 
   const origin = typeof window !== "undefined" ? window.location.origin : "https://indiecrowdfund.com";
@@ -29,9 +29,9 @@ export default function NetworkBannerAdminPage() {
   const attrs = useMemo(() => {
     const a: string[] = [`data-layout="${layout}"`, `data-theme="${theme}"`];
     if (host !== "other") a.push(`data-exclude="${host}"`, `data-from="${host}"`);
-    if (adult) a.push(`data-adult="1"`);
+    if (hideAdult) a.push(`data-adult="0"`);
     return a.join(" ");
-  }, [host, layout, theme, adult]);
+  }, [host, layout, theme, hideAdult]);
 
   const query = useMemo(() => {
     const p = new URLSearchParams({ layout, theme });
@@ -39,13 +39,13 @@ export default function NetworkBannerAdminPage() {
       p.set("exclude", host);
       p.set("from", host);
     }
-    if (adult) p.set("adult", "1");
+    if (hideAdult) p.set("adult", "0");
     return p.toString();
-  }, [host, layout, theme, adult]);
+  }, [host, layout, theme, hideAdult]);
 
   const scriptTag = `<script src="${origin}/embed/network.js" async ${attrs}></script>`;
   const iframeTag = `<iframe src="${origin}/embed/network?${query}" title="More from the Divinity Comics network" loading="lazy" scrolling="no" style="width:100%;border:0;height:${layout === "grid" ? 460 : 92}px"></iframe>`;
-  const jsonUrl = `${origin}/api/network/sites?${host !== "other" ? `exclude=${host}&from=${host}` : ""}${adult ? "&adult=1" : ""}`;
+  const jsonUrl = `${origin}/api/network/sites?${host !== "other" ? `exclude=${host}&from=${host}` : ""}${hideAdult ? "&adult=0" : ""}`;
 
   const copy = async (label: string, text: string) => {
     try {
@@ -63,9 +63,9 @@ export default function NetworkBannerAdminPage() {
       <div>
         <h1 className="text-2xl font-bold">Network Banner</h1>
         <p className="text-muted-foreground">
-          One tag that advertises every site in the network on every other site. The host&apos;s own entry is left out
-          and 18+ sites stay hidden unless you ask for them. Clicks come back through <code>/go/&lt;site&gt;</code> with
-          UTM attribution.
+          One tag that advertises every site in the network on every other site. The host&apos;s own entry is left out;
+          every other site shows, 18+ ones included. Clicks come back through <code>/go/&lt;site&gt;</code> with UTM
+          attribution.
         </p>
       </div>
 
@@ -117,10 +117,10 @@ export default function NetworkBannerAdminPage() {
             </div>
             <div className="flex items-center justify-between">
               <div>
-                <Label htmlFor="adult">Include 18+ sites</Label>
-                <p className="text-xs text-muted-foreground">NSFWComix and PlayTime</p>
+                <Label htmlFor="hide-adult">Hide 18+ sites</Label>
+                <p className="text-xs text-muted-foreground">NSFWComix and PlayTime show by default</p>
               </div>
-              <Switch id="adult" checked={adult} onCheckedChange={setAdult} />
+              <Switch id="hide-adult" checked={hideAdult} onCheckedChange={setHideAdult} />
             </div>
 
             <div className="border-t pt-4 space-y-2">

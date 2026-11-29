@@ -14,7 +14,8 @@ hosted at `https://indiecrowdfund.com/embed/network`.
   height in step with the content, so nothing on this site has to size it.
 - `data-exclude` leaves this site's own entry out; `data-from` tags every
   click with `utm_source` so this site shows up in the other sites' analytics.
-- 18+ sites (NSFWComix, PlayTime) are hidden unless `data-adult="1"` is set.
+- Every site shows, NSFWComix and PlayTime included. `data-adult="0"` leaves
+  those two out if a particular page ever needs that.
 - Other options: `data-layout="grid"` (cards with a blurb) or `"spotlight"`
   (a rotating 728×90), `data-theme="light"|"dark"`, `data-max-width="970px"`.
 - To control where it renders in a React tree, put an empty
@@ -45,17 +46,16 @@ paste this. Or add it to `layout/theme.liquid` just before `</body>`.
 
 ## NSFWComix (repo: altcomix, Vite/React)
 
-Add to `web/index.html` just before `</body>`. This is an 18+ site, so it
-shows the whole network including PlayTime.
+Add to `web/index.html` just before `</body>`.
 
 ```html
 <script src="https://indiecrowdfund.com/embed/network.js" async
-        data-layout="strip" data-theme="dark" data-adult="1"
+        data-layout="strip" data-theme="dark"
         data-exclude="nsfwcomix" data-from="nsfwcomix"></script>
 ```
 
 If the footer is rendered by `AppShell.tsx`, instead place
-`<div data-icf-network data-layout="strip" data-theme="dark" data-adult="1" data-exclude="nsfwcomix" data-from="nsfwcomix"></div>`
+`<div data-icf-network data-layout="strip" data-theme="dark" data-exclude="nsfwcomix" data-from="nsfwcomix"></div>`
 in that footer and keep a bare `<script src="https://indiecrowdfund.com/embed/network.js" async></script>` in `index.html`.
 
 ---
@@ -148,12 +148,11 @@ import Script from "next/script";
 
 ## PlayTime (repo: playtimetcg)
 
-Just before `</body>` on the store pages, below the age gate. 18+ site, so it
-shows the whole network including NSFWComix.
+Just before `</body>` on the store pages, below the age gate.
 
 ```html
 <script src="https://indiecrowdfund.com/embed/network.js" async
-        data-layout="strip" data-theme="dark" data-adult="1"
+        data-layout="strip" data-theme="dark"
         data-exclude="playtime" data-from="playtime"></script>
 ```
 

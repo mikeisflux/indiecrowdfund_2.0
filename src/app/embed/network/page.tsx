@@ -18,7 +18,7 @@ import { EmbedAutoHeight } from "../[vanityname]/[slug]/auto-height";
  *   exclude=a,b                   site ids to leave out; defaults to the
  *                                 host site worked out from the Referer
  *   only=a,b                      show just these, in this order
- *   adult=1                       include 18+ sites
+ *   adult=0                       leave out the 18+ sites (all show by default)
  *   from=<id or host>             utm_source; defaults to the Referer host
  *   rotate=<seconds>              spotlight dwell time
  *   heading=0                     hide the "More from the…" label
@@ -62,7 +62,7 @@ export default async function NetworkEmbedPage({ searchParams }: { searchParams:
   const sites = selectNetworkSites({
     exclude,
     only: list(sp.only),
-    adult: first(sp.adult) === "1" || first(sp.adult) === "true",
+    hideAdult: first(sp.adult) === "0" || first(sp.adult) === "false",
   });
   const from = (first(sp.from) || hostSite?.id || refHost || "embed").slice(0, 60);
   const rotate = Math.min(60, Math.max(3, Number(first(sp.rotate)) || 7));

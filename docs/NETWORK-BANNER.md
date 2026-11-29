@@ -3,9 +3,9 @@
 One banner, hosted on IndieCrowdfund, that advertises every site in the
 Divinity Comics network and can be dropped into any of them with one tag.
 
-Sites: IndieCrowdfund, Divinity Comics, NSFWComix (18+), LetterMyComic,
-Printing Comics, ImpositionPDF, Comic Bistro, Divinity Payments, PlayTime
-(18+), ForeverComicCon.
+Sites: IndieCrowdfund, Divinity Comics, NSFWComix, LetterMyComic,
+Printing Comics, ImpositionPDF, Comic Bistro, Divinity Payments, PlayTime,
+ForeverComicCon. All of them show everywhere; `adult=0` is the opt-out.
 
 ## Paste this on a site
 
@@ -16,7 +16,8 @@ Printing Comics, ImpositionPDF, Comic Bistro, Divinity Payments, PlayTime
 
 The tag replaces itself with an iframe of the banner and keeps the iframe's
 height in step with the content. The host site's own entry is left out
-automatically from the page's hostname. Admin → Network Banner builds the
+automatically from the page's hostname; every other site shows, the 18+
+ones included. Admin → Network Banner builds the
 tag for any site, layout and theme, with a live preview.
 
 Options (as `data-*` on the script tag, or query params on the iframe URL):
@@ -27,7 +28,7 @@ Options (as `data-*` on the script tag, or query params on the iframe URL):
 | `theme` | `dark`, `light` | `dark` |
 | `exclude` | comma-separated site ids | the host site |
 | `only` | comma-separated site ids, in that order | all |
-| `adult` | `1` to include NSFWComix and PlayTime | off |
+| `adult` | `0` to leave out NSFWComix and PlayTime | all sites show |
 | `from` | utm_source for clicks | the host site id or hostname |
 | `rotate` | seconds per site in spotlight | `7` |
 | `heading` | `0` to hide "More from the…" | shown |
@@ -62,7 +63,7 @@ grep '"network click"' ~/.pm2/logs/indiecrowdfund-out*.log | jq -r '.site' | sor
 ## Editing the sites
 
 Everything the banner knows lives in `src/lib/network/sites.ts`: name, URL,
-tagline, blurb, audience, colours, monogram, 18+ flag. Edit, deploy, and
+tagline, blurb, audience, colours, monogram, 18+ label. Edit, deploy, and
 the embed, the loader, the JSON, the redirect and our own footer strip all
 update. Marks are drawn in `src/components/network/site-mark.tsx`:
 LetterMyComic, ImpositionPDF and Comic Bistro are redrawn from their repo

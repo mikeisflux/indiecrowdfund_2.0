@@ -20,10 +20,11 @@ describe("network site registry", () => {
     }
   });
 
-  it("hides 18+ sites unless asked", () => {
+  it("shows 18+ sites by default and hides them only on request", () => {
     const def = selectNetworkSites();
-    expect(def.some((s) => s.adult)).toBe(false);
-    expect(selectNetworkSites({ adult: true }).some((s) => s.id === "nsfwcomix")).toBe(true);
+    expect(def.some((s) => s.id === "nsfwcomix")).toBe(true);
+    expect(def.some((s) => s.id === "playtime")).toBe(true);
+    expect(selectNetworkSites({ hideAdult: true }).some((s) => s.adult)).toBe(false);
   });
 
   it("excludes the host and honours only-ordering", () => {

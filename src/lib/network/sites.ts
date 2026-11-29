@@ -47,8 +47,8 @@ export interface NetworkSite {
   /** Letters drawn on the mark when there is no vector logo. */
   monogram: string;
   /**
-   * 18+ sites. Left out unless the host asks for them with ?adult=1, so
-   * a print shop or a convention page never shows them by accident.
+   * 18+ sites. Shown everywhere by default (the owner's call); a host
+   * that must not show them passes ?adult=0.
    */
   adult?: boolean;
   /** Fields that could not be verified from a repo or live site. */
@@ -194,8 +194,8 @@ export function networkSiteForHost(hostname: string | null | undefined): Network
 export interface NetworkSelection {
   /** Site ids to leave out (the host site, usually). */
   exclude?: string[];
-  /** Include 18+ sites. Default false. */
-  adult?: boolean;
+  /** Leave out the 18+ sites. Default false: every site shows. */
+  hideAdult?: boolean;
   /** Keep only these ids, in this order, when given. */
   only?: string[];
 }
@@ -203,7 +203,7 @@ export interface NetworkSelection {
 export function selectNetworkSites(sel: NetworkSelection = {}): NetworkSite[] {
   const exclude = new Set((sel.exclude ?? []).map((s) => s.toLowerCase()));
   let list = NETWORK_SITES.filter((s) => !exclude.has(s.id));
-  if (!sel.adult) list = list.filter((s) => !s.adult);
+  if (sel.hideAdult) list = list.filter((s) => !s.adult);
   if (sel.only && sel.only.length > 0) {
     const want = sel.only.map((s) => s.toLowerCase());
     list = want.map((id) => list.find((s) => s.id === id)).filter((s): s is NetworkSite => !!s);

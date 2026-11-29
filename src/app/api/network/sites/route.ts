@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { NETWORK_NAME, selectNetworkSites } from "@/lib/network/sites";
 
 /**
- * GET /api/network/sites?exclude=&only=&adult=1
+ * GET /api/network/sites?exclude=&only=&adult=0
  *
  * The network as JSON, for a site that would rather draw the banner in
  * its own markup than frame ours. Same selection rules as the embed.
@@ -15,7 +15,7 @@ export async function GET(req: NextRequest) {
   const list = (k: string) => (sp.get(k) || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   const origin = process.env.NEXT_PUBLIC_APP_URL || "https://indiecrowdfund.com";
   const from = sp.get("from");
-  const sites = selectNetworkSites({ exclude: list("exclude"), only: list("only"), adult: sp.get("adult") === "1" }).map((s) => ({
+  const sites = selectNetworkSites({ exclude: list("exclude"), only: list("only"), hideAdult: sp.get("adult") === "0" }).map((s) => ({
     id: s.id,
     name: s.name,
     url: s.url,
