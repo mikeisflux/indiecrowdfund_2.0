@@ -15,7 +15,7 @@ const run = promisify(execFile);
  */
 const CHECKS = {
   watchdog: "ic-watchdog decisions (journal, last 100), the incidents log, and whether nginx / postgres / the watchdog timer are active",
-  nginx: "nginx unit state, config test, and the last 60 lines of its error log",
+  nginx: "nginx unit state, config test, the last 60 lines of its error log, and the SendGrid link-branding vhost as currently installed",
   postgres: "postgres unit state and its last 40 journal lines",
   app: "last 120 lines of the pm2 error log and the last 40 of the out log",
   apt: "recent unattended-upgrade / apt history entries (what restarted a service overnight)",
@@ -57,6 +57,10 @@ const RUNNERS: Record<Check, () => Promise<Record<string, string>>> = {
     configTest: await cmd("nginx", ["-t"]),
     journal: await cmd("journalctl", ["-u", "nginx", "-n", "40", "--no-pager", "-o", "short-iso"]),
     errorLog: await cmd("tail", ["-n", "60", "/var/log/nginx/error.log"]),
+    // The vhost that took nginx down on Dec 5 2026. Shown so a reader can
+    // confirm it still resolves sendgrid.net at request time (resolver +
+    // variable proxy_pass) rather than at startup.
+    sendgridVhost: await sh("for f in /etc/nginx/sites-enabled/*; do grep -qi sendgrid \"$f\" 2>/dev/null && { echo \"== $f -> $(readlink -f \"$f\")\"; cat \"$f\"; }; done"),
   }),
   postgres: async () => ({
     unit: await cmd("systemctl", ["status", "postgresql", "--no-pager", "-n", "10"]),

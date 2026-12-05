@@ -31,13 +31,25 @@ tail -n 60 /var/lib/ic-watchdog/incidents.log; echo ---; journalctl -t ic-watchd
 
 ## 2b. The Dec 5 2026 outage, for the record
 
-06:25 Central, 25 seconds after apt-daily-upgrade ran, unattended updates
-restarted nginx. DNS blinked at that moment,
-nginx could not resolve `sendgrid.net` for the SendGrid link-branding vhost
+06:24:36 Central, unattended-upgrades started a run that upgraded
+`libssl3t64`, `openssl`, `util-linux`, `rsyslog`, `libnghttp2-14`,
+`libsqlite3-0` and a dozen related libraries. No nginx package was in it; the
+OpenSSL library upgrade is what restarted nginx (nginx links libssl, and
+services are restarted after a library they load is replaced). At 06:25:00
+systemd stopped nginx mid-run. On the way back up nginx could not resolve
+`sendgrid.net` for the SendGrid link-branding vhost
 (`/etc/nginx/sites-enabled/url4414.indiecrowdfund.com`), declared the whole
 config invalid and did not start. The app, pm2 and Postgres were healthy
-throughout. Down 3.5 hours until a hand reboot at 09:52 Central. Nothing else
-touches nginx: certbot has no hooks, logrotate only sends a reopen signal.
+throughout. Down 3 hours 27 minutes until a hand reboot at 09:52 Central
+(which also moved the box from kernel 6.8.0-139 to 6.8.0-151). The watchdog
+of the day had no nginx probe and logged nothing. Nothing else touches nginx:
+certbot has no hooks, logrotate only sends a reopen signal.
+
+Expected noise, not an incident: after each deploy the nginx error log shows
+a few seconds of `connect() failed (111: Connection refused)` to :3000.
+`build-and-swap.sh` deliberately does `pm2 delete` + `pm2 start` rather than
+a rolling reload (see its comments), so the app is briefly absent while the
+new build's workers boot. The watchdog's 30-second live probe tolerates it.
 
 Three fixes, all in this repo:
 
