@@ -16,6 +16,7 @@ import "./tools/ops";
 import "./tools/writes";
 import "./tools/marketing";
 import "./tools/box";
+import "./tools/diagnostics";
 
 export { toolCatalog, runTool, listTools, getTool } from "./registry";
 export { authenticateAgentRequest, SCOPE_AGENT_READ, SCOPE_AGENT_WRITE } from "./auth";
