@@ -31,11 +31,13 @@ tail -n 60 /var/lib/ic-watchdog/incidents.log; echo ---; journalctl -t ic-watchd
 
 ## 2b. The Dec 5 2026 outage, for the record
 
-06:25 UTC the daily cron restarted nginx. DNS blinked at that moment,
+06:25 Central, 25 seconds after apt-daily-upgrade ran, unattended updates
+restarted nginx. DNS blinked at that moment,
 nginx could not resolve `sendgrid.net` for the SendGrid link-branding vhost
 (`/etc/nginx/sites-enabled/url4414.indiecrowdfund.com`), declared the whole
 config invalid and did not start. The app, pm2 and Postgres were healthy
-throughout. Down 3.5 hours until a hand reboot at 09:52.
+throughout. Down 3.5 hours until a hand reboot at 09:52 Central. Nothing else
+touches nginx: certbot has no hooks, logrotate only sends a reopen signal.
 
 Three fixes, all in this repo:
 
