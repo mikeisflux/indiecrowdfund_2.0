@@ -85,7 +85,23 @@ defineTool({
   scope: SCOPE_AGENT_READ,
   input: z.object({}),
   handler: async () => {
-    const [pm2Raw, df, free, uptime] = await Promise.all([tryRun("pm2", ["jlist"]), tryRun("df", ["-h", "/"]), tryRun("free", ["-m"]), tryRun("uptime", [])]);
+    const [pm2Raw, df, free, uptime, unitStates, incidents, wdCounters] = await Promise.all([
+      tryRun("pm2", ["jlist"]),
+      tryRun("df", ["-h", "/"]),
+      tryRun("free", ["-m"]),
+      tryRun("uptime", []),
+      // Front door, database and the watchdog itself. The Dec 5 2026 outage
+      // was nginx dead with the app healthy; this is where that shows.
+      tryRun("/bin/sh", ["-c", "for u in nginx postgresql ic-watchdog.timer; do printf '%s=%s\\n' \"$u\" \"$(systemctl is-active $u 2>/dev/null)\"; done"]),
+      tryRun("tail", ["-n", "15", "/var/lib/ic-watchdog/incidents.log"]),
+      tryRun("/bin/sh", ["-c", "cd /var/lib/ic-watchdog 2>/dev/null && printf 'live=%s db=%s nginx=%s actions_10min=%s' \"$(cat failures 2>/dev/null)\" \"$(cat db_failures 2>/dev/null)\" \"$(cat nginx_failures 2>/dev/null)\" \"$(wc -l < actions 2>/dev/null)\""]),
+    ]);
+    const services = Object.fromEntries(
+      (unitStates ?? "")
+        .split("\n")
+        .filter((l) => l.includes("="))
+        .map((l) => l.split("=") as [string, string])
+    );
     let workers: unknown = null;
     if (pm2Raw) {
       try {
@@ -106,6 +122,12 @@ defineTool({
     return {
       checkedAt: new Date().toISOString(),
       database: { reachable: !!dbTime, serverTime: dbTime },
+      services,
+      watchdog: {
+        installed: incidents !== null,
+        counters: wdCounters?.trim() ?? null,
+        recentIncidents: incidents ? incidents.trim().split("\n").filter(Boolean) : [],
+      },
       app: { workers, uptime: uptime?.trim() ?? null },
       memory: free?.trim() ?? null,
       disk: df?.trim() ?? null,
