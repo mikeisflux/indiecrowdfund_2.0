@@ -8,6 +8,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Checkbox } from "@/components/ui/checkbox";
+import { ChargebackCardSection } from "@/components/project/builder/payment-sections/chargeback-card-section";
+import type { ChargebackCardStatus } from "@/components/project/builder/payment-sections/types";
 import {
   Dialog,
   DialogContent,
@@ -33,6 +36,9 @@ import {
   FileText,
   Loader2,
   RefreshCw,
+  ShieldAlert,
+  AlertTriangle,
+  CreditCard,
 } from "lucide-react";
 
 interface RefundRequest {
@@ -44,7 +50,22 @@ interface RefundRequest {
   processedAt: string | null;
   user: { id: string; name: string | null; email: string | null };
   pledge: { id: string; amount: number; paymentProcessor: string; status: string };
-  project: { id: string; title: string; slug: string };
+  project: {
+    id: string;
+    title: string;
+    slug: string;
+    /** Campaign has ended: approving charges the creator's protection card first. */
+    closedForRefunds?: boolean;
+    cardChargeWaived?: boolean;
+    fundingCard?: {
+      brand: string | null;
+      lastFour: string;
+      expMonth: number;
+      expYear: number;
+      vaulted: boolean;
+      expired: boolean;
+    } | null;
+  };
 }
 
 interface Props {
@@ -59,6 +80,20 @@ export function RefundRequestsTab({ projectId }: Props) {
   const [dialogAction, setDialogAction] = useState<"approve" | "deny" | null>(null);
   const [creatorNote, setCreatorNote] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
+  // Closed campaign: the creator must acknowledge the card charge before
+  // approving; a decline is shown with the way out.
+  const [ackCharge, setAckCharge] = useState(false);
+  const [declineMessage, setDeclineMessage] = useState<string | null>(null);
+  const [showCardForm, setShowCardForm] = useState(false);
+  const [cardStatus, setCardStatus] = useState<ChargebackCardStatus>({
+    saved: false,
+    loading: false,
+    vaulted: false,
+    lastFour: null,
+    brand: null,
+    expMonth: null,
+    expYear: null,
+  });
 
   const fetchRequests = useCallback(async () => {
     if (!projectId) return;
@@ -85,19 +120,62 @@ export function RefundRequestsTab({ projectId }: Props) {
     setSelectedRequest(request);
     setDialogAction(action);
     setCreatorNote("");
+    setAckCharge(false);
+    setDeclineMessage(null);
+    const card = request.project.fundingCard;
+    const chargeable = !!card?.vaulted && !card.expired;
+    setCardStatus({
+      saved: !!card,
+      loading: false,
+      vaulted: chargeable,
+      lastFour: card?.lastFour ?? null,
+      brand: card?.brand ?? null,
+      expMonth: card?.expMonth ?? null,
+      expYear: card?.expYear ?? null,
+    });
+    setShowCardForm(action === "approve" && !!request.project.closedForRefunds && !request.project.cardChargeWaived && !chargeable);
   };
+
+  // Card saved through the inline form: reload so the request row carries
+  // the new card and the acknowledgement can be ticked.
+  useEffect(() => {
+    if (cardStatus.vaulted && showCardForm) {
+      setShowCardForm(false);
+      setDeclineMessage(null);
+      fetchRequests();
+    }
+  }, [cardStatus.vaulted, showCardForm, fetchRequests]);
+
+  const closed = !!selectedRequest?.project.closedForRefunds;
+  const waived = !!selectedRequest?.project.cardChargeWaived;
+  const fundingCard = selectedRequest?.project.fundingCard ?? null;
+  const cardChargeable = cardStatus.vaulted || (!!fundingCard?.vaulted && !fundingCard.expired);
+  const cardLabel = cardStatus.lastFour ? `${cardStatus.brand ?? "Card"} •••• ${cardStatus.lastFour}` : null;
+  const approveBlocked = dialogAction === "approve" && closed && !waived && (!cardChargeable || !ackCharge);
 
   const handleAction = async () => {
     if (!selectedRequest || !dialogAction) return;
     setIsProcessing(true);
+    setDeclineMessage(null);
     try {
       const res = await apiFetch(`/api/creator/refund-requests/${selectedRequest.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: dialogAction, creatorNote: creatorNote || undefined }),
+        body: JSON.stringify({
+          action: dialogAction,
+          creatorNote: creatorNote || undefined,
+          acknowledgeCardCharge: dialogAction === "approve" && closed ? ackCharge || waived : undefined,
+        }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Failed to process request");
+      if (!res.ok) {
+        if (data.code === "CARD_DECLINED" || data.code === "CARD_REQUIRED") {
+          setDeclineMessage(data.error || "Your card was declined.");
+          setShowCardForm(true);
+          return;
+        }
+        throw new Error(data.error || "Failed to process request");
+      }
       toast.success(data.message || `Refund request ${dialogAction === "approve" ? "approved" : "denied"}.`);
       setSelectedRequest(null);
       setDialogAction(null);
@@ -276,14 +354,16 @@ export function RefundRequestsTab({ projectId }: Props) {
           }
         }}
       >
-        <DialogContent>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
               {dialogAction === "approve" ? "Approve Refund Request" : "Deny Refund Request"}
             </DialogTitle>
             <DialogDescription>
               {dialogAction === "approve"
-                ? `A refund of $${Number(selectedRequest?.pledge.amount).toFixed(2)} will be processed immediately to the backer's original payment method.`
+                ? closed && !waived
+                  ? `A refund of $${Number(selectedRequest?.pledge.amount).toFixed(2)} will be charged to your protection card, then sent to the backer's original payment method.`
+                  : `A refund of $${Number(selectedRequest?.pledge.amount).toFixed(2)} will be processed immediately to the backer's original payment method.`
                 : "The backer will be notified that their refund request has been denied."}
             </DialogDescription>
           </DialogHeader>
@@ -293,6 +373,72 @@ export function RefundRequestsTab({ projectId }: Props) {
                 <p className="font-medium text-xs text-muted-foreground mb-1">Backer&apos;s reason</p>
                 <p>{selectedRequest.reason}</p>
               </div>
+
+              {dialogAction === "approve" && closed && !waived && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm dark:bg-amber-950/30 dark:border-amber-800 space-y-2">
+                  <div className="flex items-start gap-2">
+                    <ShieldAlert className="h-4 w-4 text-amber-600 mt-0.5 shrink-0" />
+                    <div className="text-amber-900 dark:text-amber-100 space-y-1">
+                      <p className="font-medium">This campaign has ended — approving charges your chargeback protection card.</p>
+                      <p>
+                        When you press Approve, <strong>${Number(selectedRequest.pledge.amount).toFixed(2)}</strong> is charged to your
+                        protection card{cardLabel ? ` (${cardLabel})` : ""} first. Only after that charge succeeds is the backer refunded.
+                        If the card is declined, nothing is refunded until you update the card and approve again.
+                      </p>
+                      <p className="text-xs text-amber-800 dark:text-amber-200">
+                        Fees on the refunded amount are not returned, as with any card refund. Your payout balance is otherwise unchanged.
+                      </p>
+                    </div>
+                  </div>
+                  {cardChargeable && (
+                    <div className="flex items-start gap-2 pt-1">
+                      <Checkbox id="rr-ack-charge" checked={ackCharge} onCheckedChange={(c) => setAckCharge(c === true)} className="mt-0.5" />
+                      <Label htmlFor="rr-ack-charge" className="text-sm cursor-pointer leading-snug">
+                        I understand <strong>${Number(selectedRequest.pledge.amount).toFixed(2)}</strong> will be charged to my chargeback
+                        protection card{cardLabel ? ` ${cardLabel}` : ""} before the backer is refunded.
+                      </Label>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {dialogAction === "approve" && closed && waived && (
+                <div className="rounded-lg border bg-muted/50 p-3 text-sm text-muted-foreground">
+                  This campaign has ended. As a platform-owned campaign, the refund goes straight to the backer with no card charge.
+                </div>
+              )}
+
+              {dialogAction === "approve" && closed && !waived && (declineMessage || !cardChargeable) && (
+                <div className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm dark:bg-red-950/30 dark:border-red-800">
+                  <div className="flex items-start gap-2 text-red-800 dark:text-red-200">
+                    <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
+                    <div className="space-y-1">
+                      <p>
+                        {declineMessage
+                          ? declineMessage
+                          : !fundingCard
+                            ? "No chargeback protection card is on file for this campaign. Add one below to fund the refund."
+                            : fundingCard.expired
+                              ? `Your protection card ${cardLabel} has expired. Enter a current card below to fund the refund.`
+                              : `Your protection card ${cardLabel} needs to be re-entered through the secure form before it can be charged.`}
+                      </p>
+                      {!showCardForm && (
+                        <Button variant="outline" size="sm" className="mt-1" onClick={() => setShowCardForm(true)}>
+                          <CreditCard className="h-3.5 w-3.5 mr-1" /> Update card
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {dialogAction === "approve" && closed && !waived && showCardForm && (
+                <ChargebackCardSection
+                  projectId={selectedRequest.project.id}
+                  chargebackCardStatus={cardStatus}
+                  setChargebackCardStatus={setCardStatus}
+                />
+              )}
               <div className="space-y-1.5">
                 <Label htmlFor="creator-note">Note to backer (optional)</Label>
                 <Textarea
@@ -323,7 +469,8 @@ export function RefundRequestsTab({ projectId }: Props) {
             </Button>
             <Button
               onClick={handleAction}
-              disabled={isProcessing}
+              disabled={isProcessing || approveBlocked}
+              title={approveBlocked ? (cardChargeable ? "Confirm the card charge first" : "A chargeable protection card is required") : undefined}
               className={
                 dialogAction === "approve"
                   ? "bg-green-600 hover:bg-green-700 text-white"
@@ -331,7 +478,11 @@ export function RefundRequestsTab({ projectId }: Props) {
               }
             >
               {isProcessing ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null}
-              {dialogAction === "approve" ? "Approve & Process Refund" : "Deny Request"}
+              {dialogAction === "approve"
+                ? closed && !waived
+                  ? "Charge my card & refund"
+                  : "Approve & Process Refund"
+                : "Deny Request"}
             </Button>
           </DialogFooter>
         </DialogContent>

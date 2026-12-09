@@ -81,7 +81,8 @@ function VaultCardForm({
         <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
         <span>
           Your card number and security code go directly to Divinity Payments and are never stored on IndieCrowdfund.
-          The card is verified now with a $0 authorization; nothing is charged unless a dispute is filed against this campaign.
+          The card is verified now with a $0 authorization; nothing is charged unless a dispute is filed against this campaign
+          or you fund a backer refund after the campaign has closed.
         </span>
       </div>
       <Button onClick={handleSave} disabled={!stripe || !elements || isSaving} className="w-full sm:w-auto">

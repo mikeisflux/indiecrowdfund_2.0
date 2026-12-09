@@ -3,6 +3,7 @@ import { formatError } from "@/lib/errors";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { isCampaignClosedForRefunds } from "@/lib/payments/refund-policy";
 
 const refundRequestsLogger = logger.child({ module: "creator-refund-requests" });
 
@@ -71,16 +72,45 @@ export async function GET(req: NextRequest) {
             status: true,
           },
         },
-        project: { select: { id: true, title: true, slug: true } },
+        project: {
+          select: {
+            id: true,
+            title: true,
+            slug: true,
+            status: true,
+            endDate: true,
+            creator: { select: { role: true } },
+            chargebackCard: { select: { cardBrand: true, cardLastFour: true, expMonth: true, expYear: true, divinityCoinPaymentMethodId: true } },
+          },
+        },
       },
       orderBy: { createdAt: "desc" },
     });
 
+    // Approving on a closed campaign charges the creator's protection card
+    // first; the tab tells them so before they press the button.
+    const now = new Date();
     return NextResponse.json({
-      refundRequests: refundRequests.map((rr: typeof refundRequests[number]) => ({
-        ...rr,
-        pledge: rr.pledge ? { ...rr.pledge, amount: Number(rr.pledge.amount) } : null,
-      })),
+      refundRequests: refundRequests.map((rr: typeof refundRequests[number]) => {
+        const closed = isCampaignClosedForRefunds(rr.project);
+        const card = rr.project.chargebackCard;
+        const role = rr.project.creator.role;
+        const expired = !!card && (card.expYear < now.getFullYear() || (card.expYear === now.getFullYear() && card.expMonth < now.getMonth() + 1));
+        return {
+          ...rr,
+          pledge: rr.pledge ? { ...rr.pledge, amount: Number(rr.pledge.amount) } : null,
+          project: {
+            id: rr.project.id,
+            title: rr.project.title,
+            slug: rr.project.slug,
+            closedForRefunds: closed,
+            cardChargeWaived: closed && (role === "ADMIN" || role === "SUPER_ADMIN"),
+            fundingCard: card
+              ? { brand: card.cardBrand, lastFour: card.cardLastFour, expMonth: card.expMonth, expYear: card.expYear, vaulted: !!card.divinityCoinPaymentMethodId, expired }
+              : null,
+          },
+        };
+      }),
     });
   } catch (error) {
     refundRequestsLogger.error({ err: formatError(error) }, "Error fetching refund requests");

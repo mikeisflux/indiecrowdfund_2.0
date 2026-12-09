@@ -5,8 +5,9 @@ import { logger } from "@/lib/logger";
 const adminPayoutsWhopLogger = logger.child({ module: "admin-payouts-whop" });
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { calculateInternationalFees } from "@/lib/payouts/international-fees";
 import { loadChargebackCards } from "@/lib/payouts/chargeback-card-summary";
+import { loadRecoveredCredits, loadCreatorFundedRefunds } from "@/lib/payouts/project-balance";
+import { computeWhopPayoutMath } from "@/lib/payouts/whop-balance";
 
 export const dynamic = "force-dynamic";
 
@@ -106,6 +107,14 @@ export async function GET(request: NextRequest) {
       [...new Set(projects.map((p) => p.creator.id))]
     );
 
+    // Money the creator already paid back from their card: charged
+    // chargeback recoups and refunds they funded after the campaign closed.
+    // Credited into the balance so neither reads as "owes back".
+    const [recoveredCredits, fundedRefunds] = await Promise.all([
+      loadRecoveredCredits(projectIds),
+      loadCreatorFundedRefunds(projectIds),
+    ]);
+
     // Fetch refund data for all projects in batch
     const refundedPledges = await db.pledge.findMany({
       where: { projectId: { in: projectIds }, status: "REFUNDED", deletedAt: null },
@@ -176,44 +185,32 @@ export async function GET(request: NextRequest) {
         fullRefundTotal: 0, fullRefundCount: 0, partialRefundTotal: 0, partialRefundCount: 0, totalRefunded: 0, refunds: [],
       };
 
-      const effectiveRevenue = Math.round((totalRaised - projectRefunds.partialRefundTotal) * 100) / 100;
-
-      // Whop's effective per-transaction fee is 3.5% + $0.37 (US cards),
-      // not a flat 3%. Per-payment breakdown from Whop's Activity feed:
-      // 2.7% payment processing + 0.8% orchestration + $0.30 fixed card
-      // + $0.07 fraud prevention. International cards add ~1% currency
-      // conversion + $0.03 3D Secure; tax-collected jurisdictions add
-      // the Whop tax service fee. We compute the baseline here; the
-      // surcharges are tracked separately if we expose them later.
-      const platformFeeRate = whopPlatformFeeRate;
-      const whopFeeRate = 0.035;
-      const whopPerTransactionFee = 0.37;
-      const backerCount = project.pledges.length;
-      const processorFee = Math.round(
-        (effectiveRevenue * whopFeeRate + backerCount * whopPerTransactionFee) * 100
-      ) / 100;
-      const perTransactionFee = Math.round(backerCount * whopPerTransactionFee * 100) / 100;
-      const partnerFee = processorFee;
-      const platformFee = Math.round(effectiveRevenue * platformFeeRate * 100) / 100;
-      const platformAndProcessorFees = Math.round((partnerFee + platformFee) * 100) / 100;
-
-      // International wire surcharges only apply when the destination
-      // bank is non-US. CC fee is taken from the post-platform-fees
-      // subtotal so we don't pyramid the FX margin on top of our cut.
-      const subtotalAfterPlatformFees = Math.round((effectiveRevenue - platformAndProcessorFees) * 100) / 100;
-      const intlFees = calculateInternationalFees(
-        project.creator.whopBankAccount?.bankCountry,
-        subtotalAfterPlatformFees,
-      );
-      const totalFees = Math.round((platformAndProcessorFees + intlFees.totalInternationalFees) * 100) / 100;
-      const amountOwed = Math.round((effectiveRevenue - totalFees) * 100) / 100;
-
       const settlements = project.whopSettlements || [];
       const completedSettlements = settlements.filter((s: { status: string }) => s.status === "COMPLETED");
       const amountSettled = completedSettlements.reduce((sum: number, s: { amount: unknown }) => sum + Number(s.amount), 0);
       const pendingSettlements = settlements.filter((s: { status: string }) => ["PENDING", "PROCESSING", "INITIATED"].includes(s.status));
       const hasPendingSettlement = pendingSettlements.length > 0;
-      const remainingAmount = Math.round((amountOwed - amountSettled) * 100) / 100;
+
+      // Shared Whop payout math (see whop-balance.ts), so the figure here
+      // and the credit a creator-funded refund records agree to the cent.
+      const backerCount = project.pledges.length;
+      const math = computeWhopPayoutMath({
+        totalRaised,
+        partialRefundTotal: projectRefunds.partialRefundTotal,
+        backerCount,
+        bankCountry: project.creator.whopBankAccount?.bankCountry,
+        platformFeeRate: whopPlatformFeeRate,
+        amountSettled,
+        recoveredCredit: recoveredCredits.get(project.id)?.charged || 0,
+        writtenOffCredit: recoveredCredits.get(project.id)?.writtenOff || 0,
+      });
+      const { effectiveRevenue, processorFee, perTransactionFee, partnerFee, platformFee, totalFees, amountOwed, remainingAmount } = math;
+      const intlFees = {
+        bankCountry: math.bankCountry,
+        isInternational: math.isInternational,
+        wireFee: math.wireFee,
+        currencyConversionFee: math.currencyConversionFee,
+      };
 
       const bankAccount = project.creator.whopBankAccount;
 
@@ -248,6 +245,7 @@ export async function GET(request: NextRequest) {
         totalFees,
         amountOwed,
         amountSettled,
+        recoveredCredit: math.recoveredCredit,
         remainingAmount,
         backerCount,
         hasBank: !!bankAccount,
@@ -259,6 +257,7 @@ export async function GET(request: NextRequest) {
         partialRefundTotal: projectRefunds.partialRefundTotal,
         partialRefundCount: projectRefunds.partialRefundCount,
         refunds: projectRefunds.refunds,
+        creatorFundedRefunds: fundedRefunds.get(project.id) ?? [],
         settlementStatus: hasPendingSettlement
           ? "processing"
           : remainingAmount < 0

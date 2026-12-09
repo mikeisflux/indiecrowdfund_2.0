@@ -66,7 +66,10 @@ export type AuditAction =
   // Creator (or collaborator) entered a backer's survey answers for them.
   | "SURVEY_FILLED_BY_CREATOR"
   // Creator reopened one backer's submitted survey so they can edit it.
-  | "SURVEY_REOPENED_FOR_BACKER";
+  | "SURVEY_REOPENED_FOR_BACKER"
+  // Creator refunded a backer after the campaign closed, funded from their
+  // chargeback protection card (or an admin resolved one under review).
+  | "CREATOR_FUNDED_REFUND";
 
 // Fields that should have their values masked in audit logs
 const SENSITIVE_FIELDS = new Set([

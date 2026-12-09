@@ -1018,3 +1018,137 @@ export async function sendChargebackBackerNoticeEmail(params: {
     priority: EMAIL_PRIORITY.SYSTEM,
   });
 }
+
+// ── Creator-funded refunds (after a campaign closes) ─────────────────────
+
+function emailShell(inner: string): string {
+  return `
+    <!DOCTYPE html>
+    <html>
+      <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
+      <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+        <div style="text-align: center; margin-bottom: 30px;"><h1 style="color: #333; margin: 0;">${APP_NAME}</h1></div>
+        ${inner}
+        <div style="text-align: center; color: #999; font-size: 12px; margin-top: 30px;"><p>&copy; ${new Date().getFullYear()} ${APP_NAME}. All rights reserved.</p></div>
+      </body>
+    </html>
+  `;
+}
+
+/**
+ * Creator: a refund they issued after their campaign closed went through.
+ * Their protection card was charged for it and the backer has been refunded.
+ */
+export async function sendCreatorFundedRefundChargedEmail(params: {
+  email: string;
+  creatorName: string;
+  projectTitle: string;
+  backerLabel: string;
+  amount: number;
+  cardLabel: string | null;
+  isPartial: boolean;
+  feesRetained: number;
+}) {
+  const { email, creatorName, projectTitle, backerLabel, amount, cardLabel, isPartial, feesRetained } = params;
+  const dashboardUrl = `${APP_URL}/dashboard`;
+  const html = emailShell(`
+        <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 24px; margin-bottom: 20px;">
+          <h2 style="margin-top: 0; color: #166534;">Refund sent — charged to your protection card</h2>
+          <p>Hi ${escapeHtml(creatorName)},</p>
+          <p>Your ${isPartial ? "partial " : ""}refund of <strong>$${amount.toFixed(2)}</strong> to ${escapeHtml(backerLabel)} on <strong>${escapeHtml(projectTitle)}</strong> has been sent to the backer's original payment method.</p>
+          <p>Because the campaign has closed, the refund was funded from your chargeback protection card${cardLabel ? ` (${escapeHtml(cardLabel)})` : ""}: <strong>$${amount.toFixed(2)}</strong> was charged to it.</p>
+          ${feesRetained > 0
+            ? `<p style="color:#555; font-size: 14px;">Processing and platform fees on the refunded amount ($${feesRetained.toFixed(2)}) are not returned, as with any card refund. Your campaign's payout balance is otherwise unchanged by this refund.</p>`
+            : `<p style="color:#555; font-size: 14px;">Your campaign's payout balance is unchanged by this refund.</p>`}
+        </div>
+        <div style="text-align: center; margin: 24px 0;">
+          <a href="${dashboardUrl}" style="display: inline-block; background: #16a34a; color: #fff; padding: 12px 30px; text-decoration: none; border-radius: 6px; font-weight: 500;">Open my dashboard</a>
+        </div>
+  `);
+  return queueEmail({
+    to: email,
+    subject: `$${amount.toFixed(2)} refund to ${backerLabel} sent — charged to your protection card`,
+    html,
+    text: `Hi ${creatorName} — your $${amount.toFixed(2)} refund to ${backerLabel} on "${projectTitle}" has been sent. Because the campaign has closed, $${amount.toFixed(2)} was charged to your chargeback protection card${cardLabel ? ` (${cardLabel})` : ""}.`,
+    skipUnsubscribeCheck: true, // Transactional: money moved
+    priority: EMAIL_PRIORITY.SYSTEM,
+  });
+}
+
+/**
+ * Creator: the card charge that funds a post-close refund did not go
+ * through, so nothing was refunded. They must update the card and retry.
+ * `reversed` covers the other failure: the card was charged but the
+ * processor refund failed, so the charge was sent back.
+ */
+export async function sendCreatorFundedRefundFailedEmail(params: {
+  email: string;
+  creatorName: string;
+  projectTitle: string;
+  backerLabel: string;
+  amount: number;
+  reason: string;
+  reversed: boolean;
+}) {
+  const { email, creatorName, projectTitle, backerLabel, amount, reason, reversed } = params;
+  const dashboardUrl = `${APP_URL}/dashboard`;
+  const html = emailShell(`
+        <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 24px; margin-bottom: 20px;">
+          <h2 style="margin-top: 0; color: #991b1b;">${reversed ? "Refund could not be sent — your card charge was reversed" : "Refund not sent: update your chargeback protection card"}</h2>
+          <p>Hi ${escapeHtml(creatorName)},</p>
+          ${reversed
+            ? `<p>We charged <strong>$${amount.toFixed(2)}</strong> to your protection card to fund the refund to ${escapeHtml(backerLabel)} on <strong>${escapeHtml(projectTitle)}</strong>, but the payment processor refused to send the refund: <em>${escapeHtml(reason)}</em>. The charge has been reversed to your card. <strong>The backer has not been refunded.</strong> Try again later, or contact support if it keeps failing.</p>`
+            : `<p>You asked to refund <strong>$${amount.toFixed(2)}</strong> to ${escapeHtml(backerLabel)} on <strong>${escapeHtml(projectTitle)}</strong>. Because the campaign has closed, that refund is funded from your chargeback protection card — and the charge did not go through: <em>${escapeHtml(reason)}</em>.</p>
+               <p><strong>Nothing has been refunded yet.</strong> Open the backer in IndieKit, update your card in the refund dialog, and press Retry refund.</p>`}
+        </div>
+        <div style="text-align: center; margin: 24px 0;">
+          <a href="${dashboardUrl}" style="display: inline-block; background: #dc2626; color: #fff; padding: 12px 30px; text-decoration: none; border-radius: 6px; font-weight: 500;">Open my dashboard</a>
+        </div>
+  `);
+  return queueEmail({
+    to: email,
+    subject: reversed
+      ? `Refund to ${backerLabel} could not be sent — $${amount.toFixed(2)} returned to your card`
+      : `Action needed: refund to ${backerLabel} not sent — update your protection card`,
+    html,
+    text: reversed
+      ? `Hi ${creatorName} — we charged $${amount.toFixed(2)} to your protection card for a refund to ${backerLabel} on "${projectTitle}", but the processor refused the refund (${reason}). The charge was reversed; the backer has not been refunded. Try again later or contact support.`
+      : `Hi ${creatorName} — the $${amount.toFixed(2)} refund to ${backerLabel} on "${projectTitle}" was not sent because the charge to your chargeback protection card failed: ${reason}. Update your card in the refund dialog and retry at ${dashboardUrl}.`,
+    skipUnsubscribeCheck: true, // Transactional: money owed
+    priority: EMAIL_PRIORITY.SYSTEM,
+  });
+}
+
+/** Backer: a refund (full or partial) from the creator has been processed. */
+export async function sendBackerRefundProcessedEmail(params: {
+  email: string;
+  backerName: string | null;
+  projectTitle: string;
+  amount: number;
+  isPartial: boolean;
+  reason: string | null;
+}) {
+  const { email, backerName, projectTitle, amount, isPartial, reason } = params;
+  const html = emailShell(`
+        <div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 24px; margin-bottom: 20px;">
+          <h2 style="margin-top: 0; color: #16a34a;">Refund Processed</h2>
+          <p>Hi ${escapeHtml(backerName || "there")},</p>
+          <p>Your ${isPartial ? "partial " : ""}refund for <strong>${escapeHtml(projectTitle)}</strong> has been processed.</p>
+          <p style="margin: 0 0 8px 0;"><strong>Refund amount:</strong> $${amount.toFixed(2)}</p>
+          <p style="margin: 0;"><strong>Refunded to:</strong> your original payment method</p>
+          ${reason ? `<p style="margin-top: 12px;"><strong>Reason:</strong> ${escapeHtml(reason)}</p>` : ""}
+          <p style="margin-top: 12px;">Please allow 5–10 business days for the refund to appear on your statement.</p>
+        </div>
+        <div style="text-align: center; margin: 24px 0;">
+          <a href="${APP_URL}/dashboard/backer" style="display: inline-block; background: #0066FF; color: #fff; padding: 12px 30px; text-decoration: none; border-radius: 6px; font-weight: 500;">View your dashboard</a>
+        </div>
+  `);
+  return queueEmail({
+    to: email,
+    subject: `Your refund for "${projectTitle}" has been processed`,
+    html,
+    text: `Hi ${backerName || "there"} — your ${isPartial ? "partial " : ""}refund of $${amount.toFixed(2)} for "${projectTitle}" has been processed to your original payment method.${reason ? ` Reason: ${reason}.` : ""} Allow 5–10 business days for it to appear.`,
+    skipUnsubscribeCheck: true, // Transactional
+    priority: EMAIL_PRIORITY.SYSTEM,
+  });
+}

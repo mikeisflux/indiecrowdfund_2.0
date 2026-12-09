@@ -104,19 +104,107 @@ export interface RecoveredCredits {
   writtenOff: number;
 }
 
-/** Per project: principal collected from the creator's card, and amounts written off, kept separate. */
+/**
+ * Per project: principal collected from the creator's card, and amounts
+ * written off, kept separate.
+ *
+ * Two sources feed `charged`: chargeback recoups the creator's card paid,
+ * and refunds the creator funded from that card after the campaign closed
+ * (CreatorFundedRefund, COMPLETED). For a funded refund the credit is the
+ * amount the refund took off the payout balance — not the whole charge, the
+ * rest being fees kept on the refunded revenue — so the balance reads
+ * exactly as it did before the refund. See refund-balance-impact.ts.
+ */
 export async function loadRecoveredCredits(projectIds: string[]): Promise<Map<string, RecoveredCredits>> {
   const out = new Map<string, RecoveredCredits>();
   if (projectIds.length === 0) return out;
-  const rows = await db.chargebackRecoup.findMany({
-    where: { projectId: { in: projectIds }, status: { in: ["CHARGED", "WRITTEN_OFF"] } },
-    select: { projectId: true, disputedAmount: true, status: true },
-  });
+  const [rows, fundedRefunds] = await Promise.all([
+    db.chargebackRecoup.findMany({
+      where: { projectId: { in: projectIds }, status: { in: ["CHARGED", "WRITTEN_OFF"] } },
+      select: { projectId: true, disputedAmount: true, status: true },
+    }),
+    db.creatorFundedRefund.findMany({
+      where: { projectId: { in: projectIds }, status: "COMPLETED" },
+      select: { projectId: true, balanceCredit: true },
+    }),
+  ]);
   for (const row of rows as { projectId: string; disputedAmount: unknown; status: string }[]) {
     const cur = out.get(row.projectId) || { charged: 0, writtenOff: 0 };
     if (row.status === "WRITTEN_OFF") cur.writtenOff = r2(cur.writtenOff + Number(row.disputedAmount));
     else cur.charged = r2(cur.charged + Number(row.disputedAmount));
     out.set(row.projectId, cur);
+  }
+  for (const row of fundedRefunds as { projectId: string; balanceCredit: unknown }[]) {
+    const cur = out.get(row.projectId) || { charged: 0, writtenOff: 0 };
+    cur.charged = r2(cur.charged + Number(row.balanceCredit));
+    out.set(row.projectId, cur);
+  }
+  return out;
+}
+
+export interface CreatorFundedRefundSummary {
+  id: string;
+  pledgeId: string;
+  status: string;
+  amount: number;
+  isPartial: boolean;
+  balanceCredit: number;
+  feesRetained: number;
+  processor: string;
+  reason: string;
+  cardLabel: string | null;
+  divinityCoinPaymentId: string | null;
+  refundReference: string | null;
+  chargeError: string | null;
+  refundError: string | null;
+  chargedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  backerNumber: number | null;
+  backerName: string | null;
+  backerEmail: string | null;
+}
+
+/** Every creator-funded refund on these projects, newest first, for the admin payout views. */
+export async function loadCreatorFundedRefunds(projectIds: string[]): Promise<Map<string, CreatorFundedRefundSummary[]>> {
+  const out = new Map<string, CreatorFundedRefundSummary[]>();
+  if (projectIds.length === 0) return out;
+  const rows = await db.creatorFundedRefund.findMany({
+    where: { projectId: { in: projectIds } },
+    orderBy: { createdAt: "desc" },
+  });
+  if (rows.length === 0) return out;
+  const pledges = await db.pledge.findMany({
+    where: { id: { in: [...new Set(rows.map((r: { pledgeId: string }) => r.pledgeId))] } },
+    select: { id: true, backerNumber: true, user: { select: { name: true, email: true } } },
+  });
+  const byPledge = new Map(pledges.map((p) => [p.id, p]));
+  for (const r of rows) {
+    const p = byPledge.get(r.pledgeId);
+    const list = out.get(r.projectId) || [];
+    list.push({
+      id: r.id,
+      pledgeId: r.pledgeId,
+      status: r.status,
+      amount: Number(r.amount),
+      isPartial: r.isPartial,
+      balanceCredit: Number(r.balanceCredit),
+      feesRetained: Number(r.feesRetained),
+      processor: r.processor,
+      reason: r.reason,
+      cardLabel: r.cardLastFour ? `${r.cardBrand ?? "Card"} •••• ${r.cardLastFour}` : null,
+      divinityCoinPaymentId: r.divinityCoinPaymentId,
+      refundReference: r.refundReference,
+      chargeError: r.chargeError,
+      refundError: r.refundError,
+      chargedAt: r.chargedAt?.toISOString() ?? null,
+      completedAt: r.completedAt?.toISOString() ?? null,
+      createdAt: r.createdAt.toISOString(),
+      backerNumber: p?.backerNumber ?? null,
+      backerName: p?.user.name ?? null,
+      backerEmail: p?.user.email ?? null,
+    });
+    out.set(r.projectId, list);
   }
   return out;
 }

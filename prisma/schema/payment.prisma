@@ -691,6 +691,90 @@ enum RecoupKind {
   OVERPAYMENT // creator paid out, then refunds/chargebacks left them owing
 }
 
+// ============================================
+// Creator-funded refunds (after a campaign closes)
+// ============================================
+// Once a campaign has closed its money is settled (or settling) to the
+// creator, so a refund to a backer can no longer come out of campaign
+// funds. The creator can still refund: the amount is charged to their
+// chargeback protection card first (DivinityCoin vault token, off-session),
+// and only when that charge succeeds is the refund sent through the
+// pledge's own processor. One row per attempt the creator starts; a card
+// decline leaves the row AWAITING_CARD and nothing has moved. The creator
+// updates the card and retries explicitly. Added by
+// add_creator_funded_refunds.sql.
+model CreatorFundedRefund {
+  id            String  @id @default(cuid())
+  pledgeId      String
+  projectId     String
+  creatorId     String
+  // Who clicked (creator or accepted collaborator).
+  requestedById String
+  // Backer-initiated request this fulfils, when approving one.
+  refundRequestId String?
+
+  amount    Decimal @db.Decimal(10, 2)
+  isPartial Boolean @default(false)
+  reason    String  @db.Text
+  notifyBacker Boolean @default(true)
+  // The pledge's processor: where the backer's money goes back out.
+  processor String
+
+  status CreatorFundedRefundStatus @default(AWAITING_CARD)
+
+  // Card charge (always DivinityCoin, whatever the pledge's processor).
+  chargeIdempotencyKey  String  @unique
+  chargeAttempts        Int     @default(0)
+  divinityCoinPaymentId String? @unique
+  chargedAt             DateTime?
+  chargeError           String?
+  cardLastFour          String?
+  cardBrand             String?
+
+  // Processor refund.
+  refundReference String?
+  refundedAt      DateTime?
+  refundError     String?
+
+  // Reversal of the card charge when the processor refund failed decisively.
+  reversalRefundId String?
+  reversedAt       DateTime?
+
+  // Payout accounting: how much the refund lowered the creator's payout
+  // balance (credited back, since the creator paid for it), and the fees
+  // the platform/processor keep on the refunded revenue (the remainder).
+  balanceCredit Decimal @default(0) @db.Decimal(10, 2)
+  feesRetained  Decimal @default(0) @db.Decimal(10, 2)
+
+  // Lease while a charge/refund is in flight.
+  lockedAt DateTime?
+
+  completedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @default(now()) @updatedAt
+
+  @@index([pledgeId])
+  @@index([projectId, status])
+  @@index([creatorId, status])
+}
+
+enum CreatorFundedRefundStatus {
+  // Opened; no card charge has succeeded. Also where a declined charge
+  // lands: the creator must update the card and retry.
+  AWAITING_CARD
+  // Card charged; the processor refund is being sent.
+  CHARGED
+  // Card charged and the backer refunded. Counts as a payout credit.
+  COMPLETED
+  // Processor refund failed decisively; the card charge was sent back.
+  CHARGE_REVERSED
+  // Processor refund got no clear answer, or the reversal failed: an admin
+  // must look at the processor before any further money moves.
+  NEEDS_REVIEW
+  // Closed without completing (superseded or cancelled).
+  CANCELLED
+}
+
 // Every refund we ask DivinityCoin for, written before the call and settled
 // after it. DC's refund endpoint has no idempotency key, so this table is
 // what stops the same payment being refunded twice: an in-flight or

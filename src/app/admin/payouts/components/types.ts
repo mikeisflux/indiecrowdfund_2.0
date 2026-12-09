@@ -9,6 +9,34 @@ export interface RefundEntry {
   date: string;
 }
 
+// A refund the creator issued after the campaign closed, funded from their
+// chargeback protection card. Mirrors CreatorFundedRefundSummary on the
+// server (src/lib/payouts/project-balance.ts).
+export interface CreatorFundedRefundEntry {
+  id: string;
+  pledgeId: string;
+  status: "AWAITING_CARD" | "CHARGED" | "COMPLETED" | "CHARGE_REVERSED" | "NEEDS_REVIEW" | "CANCELLED";
+  amount: number;
+  isPartial: boolean;
+  /** Credited into the payout balance (what the refund took off it). */
+  balanceCredit: number;
+  /** Fees kept on the refunded revenue: amount − balanceCredit. */
+  feesRetained: number;
+  processor: string;
+  reason: string;
+  cardLabel: string | null;
+  divinityCoinPaymentId: string | null;
+  refundReference: string | null;
+  chargeError: string | null;
+  refundError: string | null;
+  chargedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  backerNumber: number | null;
+  backerName: string | null;
+  backerEmail: string | null;
+}
+
 // Creator project payout interface
 export interface CreatorProject {
   id: string;
@@ -47,6 +75,8 @@ export interface CreatorProject {
   partialRefundTotal: number;
   partialRefundCount: number;
   refunds: RefundEntry[];
+  /** Post-close refunds the creator paid for from their card (DC and Whop listings). */
+  creatorFundedRefunds?: CreatorFundedRefundEntry[];
   settlementStatus: "pending" | "processing" | "settled" | "overpaid";
   // Grant Agreement status — payouts cannot be created until signed.
   grantAgreement?: {

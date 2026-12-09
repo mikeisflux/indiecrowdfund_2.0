@@ -37,6 +37,7 @@ import { format } from "date-fns";
 import { CreatorProject } from "./types";
 import { getSettlementBadge } from "./SettlementBadge";
 import { RecoupPanel } from "./RecoupPanel";
+import { CreatorFundedRefundsPanel } from "./CreatorFundedRefundsPanel";
 
 interface ProjectDetailDialogProps {
   selectedProject: CreatorProject | null;
@@ -853,6 +854,20 @@ export function ProjectDetailDialog({
                   canCharge={!!selectedProject.chargebackCard?.vaultTokenized}
                 />
               </div>
+
+              {/* Refunds the creator issued after close, each paid for by a
+                  charge to their protection card. Completed rows are what
+                  keep the balance level after those refunds. */}
+              {(selectedProject.creatorFundedRefunds?.length ?? 0) > 0 && (
+                <div>
+                  <h4 className="font-medium mb-3">Refunds Funded by Creator&apos;s Card</h4>
+                  <CreatorFundedRefundsPanel
+                    refunds={selectedProject.creatorFundedRefunds ?? []}
+                    formatCurrency={formatCurrency}
+                    onChanged={onRecovered}
+                  />
+                </div>
+              )}
 
               {/* Settlement History */}
               {selectedProject.settlements.length > 0 && (

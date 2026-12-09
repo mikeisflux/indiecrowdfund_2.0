@@ -1,6 +1,7 @@
 import { db } from "@/lib/db";
 import { alertAdmins } from "@/lib/admin-alerts";
 import { markRecoupChargedByPayment } from "@/lib/payments/chargeback-recoup";
+import { continueFundedRefundFromPayment, isFundedRefundKey } from "@/lib/payments/creator-funded-refund";
 import { unwindCountedPledge } from "@/lib/payments/unwind-counted-pledge";
 import { releaseAddonSlots } from "@/lib/payments/rewards";
 import {
@@ -569,6 +570,17 @@ export async function handlePaymentSucceeded(
       data.amount != null ? Number(data.amount) : null
     ).catch(() => false);
     return { success: true, message: matched ? "Overpayment recoup confirmed" : "Recoup already settled" };
+  }
+
+  // A creator's card charged to fund a post-close refund carries a `cfr:<id>`
+  // key. If we lost the synchronous answer, this is where the refund resumes.
+  if (isFundedRefundKey(pledgeId)) {
+    const matched = await continueFundedRefundFromPayment(
+      pledgeId,
+      stripePI || paymentId,
+      data.amount != null ? Number(data.amount) : null
+    ).catch(() => false);
+    return { success: true, message: matched ? "Creator-funded refund charge recorded" : "Creator-funded refund charge did not match" };
   }
 
   // Use best available payment reference
@@ -1451,6 +1463,12 @@ export async function handleRefundCompleted(
 
   if (!pledgeId) {
     return { success: false, error: "pledgeId or purchaseId is required" };
+  }
+
+  // Reversal of a creator's card charge (a funded refund the processor
+  // refused). Already recorded by the reversal path; nothing to unwind.
+  if (isFundedRefundKey(pledgeId) || String(pledgeId).startsWith("recoup:")) {
+    return { success: true, message: "Card-charge reversal acknowledged" };
   }
 
   paymentsDivinitycoinLogger.info(`[DivinityCoin] Refund completed: pledge=${pledgeId}, refund=${refundId}, amount=${amount}`);

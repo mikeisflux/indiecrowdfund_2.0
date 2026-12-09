@@ -9,8 +9,9 @@ import { getWhopClient } from "@/lib/payments/whop";
 import { notifyRefundRequestDecision } from "@/lib/notifications/pledge-notifications";
 import {
   isCampaignClosedForRefunds,
-  CLOSED_CAMPAIGN_REFUND_MESSAGE,
+  CARD_ACKNOWLEDGEMENT_REQUIRED_MESSAGE,
 } from "@/lib/payments/refund-policy";
+import { startCreatorFundedRefund } from "@/lib/payments/creator-funded-refund";
 
 const refundRequestLogger = logger.child({ module: "creator-refund-request" });
 
@@ -30,7 +31,7 @@ export async function PATCH(
 
     const { requestId } = await params;
     const body = await req.json();
-    const { action, creatorNote } = body as { action: "approve" | "deny"; creatorNote?: string };
+    const { action, creatorNote } = body as { action: "approve" | "deny"; creatorNote?: string; acknowledgeCardCharge?: boolean };
 
     if (creatorNote && creatorNote.length > 1000) {
       return NextResponse.json({ error: "Creator note must be 1000 characters or less" }, { status: 400 });
@@ -120,19 +121,6 @@ export async function PATCH(
     }
 
     // action === "approve" — process the actual refund
-    //
-    // Refund window: approving moves real money, so it obeys the same
-    // rule as direct creator refunds — only while the campaign is
-    // running. After close the money is (being) settled to the creator
-    // and a refund would create a negative balance; the request stays
-    // PENDING for support/admin to resolve. Denying stays allowed.
-    if (isCampaignClosedForRefunds(refundRequest.project)) {
-      return NextResponse.json(
-        { error: CLOSED_CAMPAIGN_REFUND_MESSAGE },
-        { status: 403 }
-      );
-    }
-
     const pledge = refundRequest.pledge;
     const processor = pledge.paymentProcessor;
 
@@ -150,6 +138,46 @@ export async function PATCH(
         { error: "This pledge is not in a refundable state." },
         { status: 400 }
       );
+    }
+
+    // Refund window. While the campaign runs the refund comes out of
+    // campaign funds (below). After it closes the money is settled to the
+    // creator, so approving funds the refund from their chargeback
+    // protection card: charged first, backer refunded second. The creator
+    // must have acknowledged the card charge in the dialog. The request is
+    // only marked APPROVED once the money has actually moved.
+    if (isCampaignClosedForRefunds(refundRequest.project)) {
+      if (body.acknowledgeCardCharge !== true) {
+        return NextResponse.json(
+          { error: CARD_ACKNOWLEDGEMENT_REQUIRED_MESSAGE, code: "ACKNOWLEDGEMENT_REQUIRED" },
+          { status: 400 }
+        );
+      }
+      const outcome = await startCreatorFundedRefund({
+        pledgeId: pledge.id,
+        actorId: session.user.id,
+        amount: null,
+        reason: refundRequest.reason,
+        notifyBacker: true,
+        refundRequestId: requestId,
+      });
+      if (!outcome.ok) {
+        return NextResponse.json(
+          { error: outcome.error, code: outcome.code, refundRecordId: outcome.recordId ?? null },
+          { status: outcome.httpStatus }
+        );
+      }
+      await db.refundRequest.updateMany({
+        where: { id: requestId, status: "PENDING" },
+        data: { status: "APPROVED", creatorNote: creatorNote || null, processedAt: new Date() },
+      });
+      notifyRefundRequestDecision(pledge.id, "approved", creatorNote || null).catch(() => {});
+      refundRequestLogger.info({ requestId, pledgeId: pledge.id, recordId: outcome.recordId }, "Refund request approved; funded from creator's card");
+      return NextResponse.json({
+        success: true,
+        message: `Refund of $${outcome.amount.toFixed(2)} sent${outcome.cardLabel ? ` — charged to ${outcome.cardLabel}` : ""}.`,
+        fundedByCard: !!outcome.cardLabel,
+      });
     }
 
     // Atomic guard — claim the request BEFORE calling any payment API to prevent double-refunds

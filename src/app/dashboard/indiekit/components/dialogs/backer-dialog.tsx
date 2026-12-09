@@ -1559,10 +1559,11 @@ export function BackerDialog({ open, onOpenChange, backer, availableAddons = [],
           }
         }}
         pledgeId={backer.id}
+        projectId={backer.projectId}
         backerName={backer.name}
         backerEmail={backer.email}
         totalPaid={backer.balance?.pledgeAmount || 0}
-        paymentProcessor={backer.paymentProcessor as "STRIPE" | "DIVINITYCOIN"}
+        paymentProcessor={backer.paymentProcessor}
         suggestedAmount={refundSuggestedAmount}
         suggestedReason={refundSuggestedReason}
         onRefundComplete={() => {

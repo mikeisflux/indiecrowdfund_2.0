@@ -9,8 +9,13 @@ import { unwindCountedPledge } from "@/lib/payments/unwind-counted-pledge";
 import { requestDcRefund } from "@/lib/payments/divinitycoin/refunds";
 import {
   isCampaignClosedForRefunds,
-  CLOSED_CAMPAIGN_REFUND_MESSAGE,
+  CARD_ACKNOWLEDGEMENT_REQUIRED_MESSAGE,
 } from "@/lib/payments/refund-policy";
+import {
+  describeRefundFunding,
+  retryCreatorFundedRefund,
+  startCreatorFundedRefund,
+} from "@/lib/payments/creator-funded-refund";
 import { sendEmail } from "@/lib/email";
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
@@ -94,11 +99,12 @@ export async function GET(
       amount: number;
       status: string;
       createdAt: Date;
-      paymentProcessor: "STRIPE" | "DIVINITYCOIN" | "PAYPAL" | "WHOP";
+      projectId: string;
+      paymentProcessor: "STRIPE" | "DIVINITYCOIN" | "PAYPAL" | "PAYPAL_CONNECT" | "WHOP" | "NMI";
       stripePaymentIntentId: string | null;
       stripeSetupIntentId: string | null;
       divinityCoinPaymentId: string | null;
-      project: { currentAmount: number; goalAmount: number; status: string };
+      project: { currentAmount: number; goalAmount: number; status: string; endDate: Date | null; creator: { role: string } };
       user: { id: string; name: string | null; email: string | null };
     };
 
@@ -111,8 +117,18 @@ export async function GET(
       !!typedPledge.stripePaymentIntentId ||
       typedPledge.paymentProcessor === "DIVINITYCOIN" ||
       typedPledge.paymentProcessor === "PAYPAL" ||
+      typedPledge.paymentProcessor === "PAYPAL_CONNECT" ||
       typedPledge.paymentProcessor === "WHOP"
     );
+
+    // After the campaign closes a refund is funded from the creator's
+    // protection card. The dialog shows this before the button is pressed.
+    const refundFunding = await describeRefundFunding({
+      pledgeId: typedPledge.id,
+      projectId: typedPledge.projectId,
+      project: typedPledge.project,
+      creatorRole: typedPledge.project.creator.role,
+    });
 
     return NextResponse.json({
       pledge: {
@@ -125,6 +141,7 @@ export async function GET(
         canCancel: typedPledge.status === "PENDING",
         canRefund,
         isFunded,
+        refundFunding,
       },
     });
   } catch (error) {
@@ -237,6 +254,32 @@ export async function PATCH(
       });
     }
 
+    // The creator updated their card after a declined funded refund and
+    // pressed Retry: run the same attempt again, nothing new is created.
+    if (action === "retry_refund") {
+      const recordId = typeof body.refundRecordId === "string" ? body.refundRecordId : "";
+      if (!recordId) {
+        return NextResponse.json({ error: "refundRecordId is required" }, { status: 400 });
+      }
+      const owned = await db.creatorFundedRefund.findFirst({ where: { id: recordId, pledgeId }, select: { id: true } });
+      if (!owned) {
+        return NextResponse.json({ error: "Refund attempt not found for this pledge" }, { status: 404 });
+      }
+      const outcome = await retryCreatorFundedRefund(recordId, session.user.id);
+      if (!outcome.ok) {
+        return NextResponse.json({ error: outcome.error, code: outcome.code, refundRecordId: outcome.recordId ?? recordId }, { status: outcome.httpStatus });
+      }
+      return NextResponse.json({
+        success: true,
+        message: `${outcome.isPartial ? "Partial refund" : "Refund"} of $${outcome.amount.toFixed(2)} sent${outcome.cardLabel ? ` — $${outcome.amount.toFixed(2)} charged to ${outcome.cardLabel}` : ""}`,
+        refundedTo: "card",
+        amount: outcome.amount,
+        isPartialRefund: outcome.isPartial,
+        fundedByCard: !!outcome.cardLabel,
+        feesRetained: outcome.feesRetained,
+      });
+    }
+
     if (action === "refund") {
       // Refund a COMPLETED pledge
       if (typedPledge.status !== "COMPLETED") {
@@ -246,14 +289,44 @@ export async function PATCH(
         );
       }
 
-      // Refund window: only while the campaign is running. Post-close
-      // refunds come out of settled payout money and create negative
-      // creator balances, so they go through admin/support instead.
+      // Refund window. While the campaign runs, the refund comes out of
+      // campaign funds (below). After it closes the money has been settled
+      // to the creator, so the refund is funded from their chargeback
+      // protection card: charged first, backer refunded second. The creator
+      // must have acknowledged the card charge in the dialog.
       if (isCampaignClosedForRefunds(typedPledge.project)) {
-        return NextResponse.json(
-          { error: CLOSED_CAMPAIGN_REFUND_MESSAGE },
-          { status: 403 }
-        );
+        if (body.acknowledgeCardCharge !== true) {
+          return NextResponse.json(
+            { error: CARD_ACKNOWLEDGEMENT_REQUIRED_MESSAGE, code: "ACKNOWLEDGEMENT_REQUIRED" },
+            { status: 400 }
+          );
+        }
+        const parsed = refundRequestAmount != null ? parseFloat(refundRequestAmount) : null;
+        if (parsed !== null && (!isFinite(parsed) || isNaN(parsed))) {
+          return NextResponse.json({ error: "Invalid refund amount" }, { status: 400 });
+        }
+        const outcome = await startCreatorFundedRefund({
+          pledgeId,
+          actorId: session.user.id,
+          amount: parsed,
+          reason: reason || "Refunded by creator",
+          notifyBacker,
+        });
+        if (!outcome.ok) {
+          return NextResponse.json(
+            { error: outcome.error, code: outcome.code, refundRecordId: outcome.recordId ?? null },
+            { status: outcome.httpStatus }
+          );
+        }
+        return NextResponse.json({
+          success: true,
+          message: `${outcome.isPartial ? "Partial refund" : "Refund"} of $${outcome.amount.toFixed(2)} sent${outcome.cardLabel ? ` — $${outcome.amount.toFixed(2)} charged to ${outcome.cardLabel}` : ""}`,
+          refundedTo: "card",
+          amount: outcome.amount,
+          isPartialRefund: outcome.isPartial,
+          fundedByCard: !!outcome.cardLabel,
+          feesRetained: outcome.feesRetained,
+        });
       }
 
       // Determine refund amount: use explicit amount if provided (partial), otherwise full
@@ -453,7 +526,7 @@ export async function PATCH(
       }
     }
 
-    return NextResponse.json({ error: "Invalid action. Use 'cancel' or 'refund'" }, { status: 400 });
+    return NextResponse.json({ error: "Invalid action. Use 'cancel', 'refund' or 'retry_refund'" }, { status: 400 });
   } catch (error) {
     creatorPledgesLogger.error({ err: formatError(error) }, "Creator update pledge error:");
     return NextResponse.json(

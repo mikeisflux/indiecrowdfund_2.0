@@ -7,7 +7,7 @@ import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { sendPayoutCreatedEmail } from "@/lib/notifications/email-templates";
 import { loadChargebackCards } from "@/lib/payouts/chargeback-card-summary";
-import { computeDcPayoutMath, loadRecoveredCredits, applyRecoveredCredits } from "@/lib/payouts/project-balance";
+import { computeDcPayoutMath, loadRecoveredCredits, applyRecoveredCredits, loadCreatorFundedRefunds } from "@/lib/payouts/project-balance";
 import {
   calculateDivinityCoinOwed,
   remainingToSettle,
@@ -146,7 +146,7 @@ export async function GET(request: NextRequest) {
     // Money already collected from the creator's card (or written off as an
     // internal loss on admin-owned campaigns) is credited back into the
     // balance so a recouped chargeback doesn't still read "owes back".
-    const [recoveredCredits, writeOffRows, openRecoupRows] = await Promise.all([
+    const [recoveredCredits, writeOffRows, openRecoupRows, fundedRefunds] = await Promise.all([
       loadRecoveredCredits(projectIds),
       db.chargebackRecoup.findMany({
         where: { projectId: { in: projectIds }, status: "WRITTEN_OFF" },
@@ -156,6 +156,9 @@ export async function GET(request: NextRequest) {
         where: { projectId: { in: projectIds }, status: { in: ["PENDING", "FAILED", "HELD_BACK"] } },
         select: { projectId: true, amount: true },
       }),
+      // Refunds the creator funded from their card after the campaign
+      // closed. Their balanceCredit is already inside recoveredCredits.
+      loadCreatorFundedRefunds(projectIds),
     ]);
     const writtenOffByProject = new Map<string, number>();
     for (const w of writeOffRows) {
@@ -396,6 +399,7 @@ export async function GET(request: NextRequest) {
         partialRefundTotal: projectRefunds.partialRefundTotal,
         partialRefundCount: projectRefunds.partialRefundCount,
         refunds: projectRefunds.refunds,
+        creatorFundedRefunds: fundedRefunds.get(project.id) ?? [],
         // Settlement status: negative remaining means creator was overpaid
         settlementStatus: hasPendingSettlement
           ? "processing"
