@@ -206,6 +206,11 @@ export async function GET(req: NextRequest) {
       // project with user info. Same commit-marker filter as lib/stats
       // so IndieKit shows the same backer set as the public total —
       // no abandoned-cart PENDING noise.
+      //
+      // Refunded and charged-back pledges stay in the list too, labelled
+      // as such: creators asked why a refunded backer simply vanished.
+      // They are excluded from the counts below and from the fulfilment
+      // tabs (page.tsx hands those only the active backers).
       shouldInclude("backers") || shouldInclude("stats") ? db.pledge.findMany({
         where: {
           projectId: selectedProjectId,
@@ -213,6 +218,7 @@ export async function GET(req: NextRequest) {
           OR: [
             { status: "COMPLETED" },
             { status: "PENDING", confirmationEmailSent: true },
+            { status: { in: ["REFUNDED", "CHARGEBACK"] }, confirmationEmailSent: true },
           ],
         },
         include: {
@@ -443,8 +449,12 @@ export async function GET(req: NextRequest) {
           select: { id: true, name: true, type: true, pledgeIds: true },
         })
       : [];
+    // Refunded / charged-back backers are listed, but nothing ships to them.
+    const shippableBackers = processedBackers.filter(
+      (b) => b.status !== "refunded" && b.status !== "chargeback"
+    );
     const packageGroups = buildPackageGroups(
-      processedBackers,
+      shippableBackers,
       (products as { name: string; weight: number | null; customsDescription: string | null; countryOfOrigin: string | null; declaredValue: unknown; customsCode: string | null }[]).map(pr => ({
         name: pr.name,
         weight: pr.weight,
@@ -457,7 +467,7 @@ export async function GET(req: NextRequest) {
     packageGroups.push(
       ...buildCustomPackageGroups(
         customGroupRows,
-        processedBackers,
+        shippableBackers,
         (products as { name: string; weight: number | null; customsDescription: string | null; countryOfOrigin: string | null; declaredValue: unknown; customsCode: string | null }[]).map(pr => ({
           name: pr.name,
           weight: pr.weight,

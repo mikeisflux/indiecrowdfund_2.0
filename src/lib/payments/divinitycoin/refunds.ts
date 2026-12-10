@@ -90,6 +90,13 @@ export async function dcRefundedCents(paymentId: string, pledgeId: string | null
   // Ledger REFUND rows name the intent they drew from in their metadata.
   // Attempts and ledger rows describe the same refunds, so take the larger
   // of the two totals rather than their sum.
+  //
+  // Only the intent the refund was DRAWN FROM counts. Rows written by
+  // refundDcPledge also carry `originalPaymentId` (the pledge's checkout
+  // intent) for the audit trail; matching on any value attributed an
+  // upcharge/shipping refund to the original intent as well, and the
+  // second leg of a multi-charge refund was then refused as an
+  // over-refund ("$24.00 of this $30.00 payment is already refunded").
   let fromLedger = 0;
   if (pledgeId) {
     const rows = await db.divinityCoinTransaction.findMany({
@@ -98,8 +105,12 @@ export async function dcRefundedCents(paymentId: string, pledgeId: string | null
     });
     for (const row of rows as { amount: unknown; metadata: string | null }[]) {
       const m = parseMeta(row.metadata);
-      const names = Object.values(m).some((v) => v === paymentId);
-      if (names) fromLedger += Math.round(Math.abs(Number(row.amount)) * 100);
+      const drawnFrom =
+        (typeof m.refundedPaymentIntentId === "string" && m.refundedPaymentIntentId) ||
+        (typeof m.divinityCoinPaymentId === "string" && m.divinityCoinPaymentId) ||
+        (typeof m.paymentId === "string" && m.paymentId) ||
+        null;
+      if (drawnFrom === paymentId) fromLedger += Math.round(Math.abs(Number(row.amount)) * 100);
     }
   }
   return Math.max(fromAttempts, fromLedger);

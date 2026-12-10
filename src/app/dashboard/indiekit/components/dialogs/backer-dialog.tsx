@@ -573,9 +573,12 @@ export function BackerDialog({ open, onOpenChange, backer, availableAddons = [],
                     {resendingCharge ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Send className="h-4 w-4 mr-2" />}
                     {resendingCharge ? "Sending..." : "Resend Charge Request"}
                   </DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => setShowRefund(true)}>
+                  <DropdownMenuItem
+                    onClick={() => setShowRefund(true)}
+                    disabled={backer.status === "refunded" || backer.status === "chargeback"}
+                  >
                     <Undo2 className="h-4 w-4 mr-2" />
-                    Issue Refund
+                    {backer.status === "refunded" ? "Already refunded" : backer.status === "chargeback" ? "Charged back" : "Issue Refund"}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => setShowTracking(true)}>

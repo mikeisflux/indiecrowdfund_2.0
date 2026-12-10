@@ -68,6 +68,26 @@ export function CreatorFundedRefundsPanel({
     }
   };
 
+  const complete = async (id: string, remaining: number) => {
+    if (!confirm(`Send the remaining ${formatCurrency(remaining)} to the backer through DivinityCoin now?`)) return;
+    setBusy(id);
+    try {
+      const res = await apiFetch("/api/admin/creator-funded-refunds", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recordId: id, action: "complete" }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not complete the refund");
+      toast.success(`Sent ${formatCurrency(data.sent ?? remaining)}; refund complete and ledger updated`);
+      onChanged?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not complete the refund");
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const credited = refunds.filter((r) => r.status === "COMPLETED").reduce((s, r) => s + r.balanceCredit, 0);
   const retained = refunds.filter((r) => r.status === "COMPLETED").reduce((s, r) => s + r.feesRetained, 0);
 
@@ -114,7 +134,21 @@ export function CreatorFundedRefundsPanel({
                   </p>
                 )}
                 {r.status === "NEEDS_REVIEW" && (
+                  <p className="text-xs text-muted-foreground">
+                    Card charged {formatCurrency(r.amount)}
+                    {r.divinityCoinPaymentId ? ` (${r.divinityCoinPaymentId})` : ""}
+                    {" · "}sent to backer so far: {formatCurrency(r.sentToBacker)}
+                    {r.amount - r.sentToBacker > 0.005 ? ` · still owed: ${formatCurrency(r.amount - r.sentToBacker)}` : ""}
+                  </p>
+                )}
+                {r.status === "NEEDS_REVIEW" && (
                   <div className="mt-2 flex flex-wrap items-center gap-2">
+                    {r.processor === "DIVINITYCOIN" && r.amount - r.sentToBacker > 0.005 && resolving !== r.id && (
+                      <Button size="sm" disabled={busy === r.id} onClick={() => complete(r.id, r.amount - r.sentToBacker)}>
+                        {busy === r.id ? <Loader2 className="h-3 w-3 mr-1 animate-spin" /> : null}
+                        Send remaining {formatCurrency(r.amount - r.sentToBacker)} to backer
+                      </Button>
+                    )}
                     {resolving === r.id ? (
                       <>
                         <Input

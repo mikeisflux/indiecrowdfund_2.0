@@ -1492,8 +1492,13 @@ export async function handleRefundCompleted(
     // flip the whole pledge REFUNDED and unwind the full amount — that
     // double-unwound money that was only partially returned. Record just the
     // returned portion and keep the pledge COMPLETED.
+    // DC sends `amount` in cents, like every other DC webhook (see
+    // handlePaymentSucceeded). Reading it as dollars made a $24.00 partial
+    // refund (2400) look larger than the $54.00 pledge, so the pledge was
+    // flipped REFUNDED and a -$2,400 ledger row written for a refund of a
+    // quarter of the order.
     const pledgeTotal = Number(pledge.amount);
-    const refundAmount = typeof amount === "number" && amount > 0 ? amount : pledgeTotal;
+    const refundAmount = typeof amount === "number" && amount > 0 ? Math.round(amount) / 100 : pledgeTotal;
     if (refundAmount < pledgeTotal - 0.005) {
       if (refundId) {
         const dup = await db.divinityCoinTransaction.findFirst({
@@ -1566,7 +1571,7 @@ export async function handleRefundCompleted(
           data: {
             userId: pledge.userId,
             pledgeId: pledge.id,
-            amount: -(amount || Number(pledge.amount)),
+            amount: -refundAmount,
             type: "REFUND",
             description: `Refund completed via DivinityCoin`,
             metadata: JSON.stringify({

@@ -1,7 +1,7 @@
 type ProcessedBacker = {
   id: string;
   reward: string;
-  status: "not_pushed" | "push_errored" | "pushed" | "shipped";
+  status: "not_pushed" | "push_errored" | "pushed" | "shipped" | "refunded" | "chargeback";
   shippingAddress?: {
     name: string;
     line1: string;

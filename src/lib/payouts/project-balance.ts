@@ -147,6 +147,8 @@ export interface CreatorFundedRefundSummary {
   pledgeId: string;
   status: string;
   amount: number;
+  /** Dollars actually returned to the backer so far (the whole amount once COMPLETED). */
+  sentToBacker: number;
   isPartial: boolean;
   balanceCredit: number;
   feesRetained: number;
@@ -179,6 +181,20 @@ export async function loadCreatorFundedRefunds(projectIds: string[]): Promise<Ma
     select: { id: true, backerNumber: true, user: { select: { name: true, email: true } } },
   });
   const byPledge = new Map(pledges.map((p) => [p.id, p]));
+  // What each record has already returned to the backer, from the ledger
+  // rows it wrote — tells an admin how much a stalled refund still owes.
+  const ledger = await db.divinityCoinTransaction.findMany({
+    where: { pledgeId: { in: [...byPledge.keys()] }, type: "REFUND" },
+    select: { amount: true, metadata: true },
+  });
+  const sentByRecord = new Map<string, number>();
+  for (const row of ledger as { amount: unknown; metadata: string | null }[]) {
+    for (const r of rows) {
+      if (row.metadata && row.metadata.includes(r.id)) {
+        sentByRecord.set(r.id, r2((sentByRecord.get(r.id) || 0) + Math.abs(Number(row.amount))));
+      }
+    }
+  }
   for (const r of rows) {
     const p = byPledge.get(r.pledgeId);
     const list = out.get(r.projectId) || [];
@@ -187,6 +203,7 @@ export async function loadCreatorFundedRefunds(projectIds: string[]): Promise<Ma
       pledgeId: r.pledgeId,
       status: r.status,
       amount: Number(r.amount),
+      sentToBacker: r.status === "COMPLETED" ? Number(r.amount) : sentByRecord.get(r.id) || 0,
       isPartial: r.isPartial,
       balanceCredit: Number(r.balanceCredit),
       feesRetained: Number(r.feesRetained),

@@ -57,7 +57,7 @@ interface Backer {
   avatar?: string;
   pledgeAmount: number;
   reward: string;
-  status: "not_pushed" | "push_errored" | "pushed" | "shipped";
+  status: "not_pushed" | "push_errored" | "pushed" | "shipped" | "refunded" | "chargeback";
   surveyCompleted: boolean;
   shippingAddress?: {
     line1: string;

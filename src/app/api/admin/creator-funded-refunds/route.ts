@@ -4,7 +4,7 @@ import { db } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { formatError } from "@/lib/errors";
 import { loadCreatorFundedRefunds } from "@/lib/payouts/project-balance";
-import { resolveFundedRefundReview } from "@/lib/payments/creator-funded-refund";
+import { completeFundedRefundRemainder, resolveFundedRefundReview } from "@/lib/payments/creator-funded-refund";
 
 const log = logger.child({ module: "admin-creator-funded-refunds" });
 
@@ -39,6 +39,8 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ refunds });
 }
 
+// POST { recordId, action: "complete" } — send what a stalled DivinityCoin
+// refund still owes the backer and finish the bookkeeping.
 // POST { recordId, refunded: boolean, note } — an admin checked the
 // processor for a record parked NEEDS_REVIEW and says what happened.
 export async function POST(req: NextRequest) {
@@ -47,6 +49,12 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => ({}));
     const recordId = typeof body.recordId === "string" ? body.recordId : "";
+    if (body.action === "complete") {
+      if (!recordId) return NextResponse.json({ error: "recordId is required" }, { status: 400 });
+      const res = await completeFundedRefundRemainder(recordId, admin.id);
+      if (!res.ok) return NextResponse.json({ error: res.error }, { status: 400 });
+      return NextResponse.json({ ok: true, sent: res.sent });
+    }
     const note = typeof body.note === "string" ? body.note.trim() : "";
     if (!recordId || typeof body.refunded !== "boolean") {
       return NextResponse.json({ error: "recordId and refunded (true/false) are required" }, { status: 400 });

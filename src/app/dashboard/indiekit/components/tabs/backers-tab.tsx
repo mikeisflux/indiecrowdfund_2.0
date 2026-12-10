@@ -708,6 +708,8 @@ export function BackersTab({
             <SelectItem value="push_errored">Push Errored</SelectItem>
             <SelectItem value="pushed">Pushed</SelectItem>
             <SelectItem value="shipped">Shipped</SelectItem>
+            <SelectItem value="refunded">Refunded</SelectItem>
+            <SelectItem value="chargeback">Chargeback</SelectItem>
           </SelectContent>
         </Select>
 
@@ -961,6 +963,16 @@ export function BackersTab({
                           {backer.needsMigrationPayment && (
                             <Badge variant="destructive" className="text-[10px] px-1.5 py-0 h-4">
                               Payment required
+                            </Badge>
+                          )}
+                          {backer.status === "refunded" && (
+                            <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4 border-slate-400 text-slate-600">
+                              Refunded
+                            </Badge>
+                          )}
+                          {backer.status === "chargeback" && (
+                            <Badge variant="destructive" className="text-[10px] px-1.5 py-0 h-4">
+                              Chargeback
                             </Badge>
                           )}
                         </div>

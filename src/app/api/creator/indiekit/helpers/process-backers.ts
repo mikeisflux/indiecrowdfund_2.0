@@ -133,9 +133,15 @@ export function processBackers(
       !!surveyResponse?.completedAt &&
       surveyResponse.completedAt > surveyLockedAt;
 
-    // Map fulfillment status to our display status
-    let status: "not_pushed" | "push_errored" | "pushed" | "shipped" = "not_pushed";
-    if (pledge.fulfillmentStatus === "SHIPPED" || pledge.fulfillmentStatus === "DELIVERED") {
+    // Map fulfillment status to our display status. A refunded or
+    // charged-back pledge keeps its row with that as the status, whatever
+    // fulfilment had got to.
+    let status: "not_pushed" | "push_errored" | "pushed" | "shipped" | "refunded" | "chargeback" = "not_pushed";
+    if (pledge.status === "REFUNDED") {
+      status = "refunded";
+    } else if (pledge.status === "CHARGEBACK") {
+      status = "chargeback";
+    } else if (pledge.fulfillmentStatus === "SHIPPED" || pledge.fulfillmentStatus === "DELIVERED") {
       status = "shipped";
     } else if (pledge.fulfillmentStatus === "FAILED") {
       status = "push_errored";
@@ -216,13 +222,17 @@ export function processBackers(
       : (rewardAmt + addonsAmt + shippingAmt) - pledgeTotal;
 
     // Determine charge status
-    let chargeStatus: "not_charged" | "errored" | "charged" | "paypal_collected" = "not_charged";
+    let chargeStatus: "not_charged" | "errored" | "charged" | "paypal_collected" | "refunded" | "chargeback" = "not_charged";
     if (pledge.status === "COMPLETED") {
       chargeStatus = (pledge.paymentProcessor === "DIVINITYCOIN" || pledge.paymentProcessor === "PAYPAL")
         ? "paypal_collected"
         : "charged";
     } else if (pledge.status === "FAILED") {
       chargeStatus = "errored";
+    } else if (pledge.status === "REFUNDED") {
+      chargeStatus = "refunded";
+    } else if (pledge.status === "CHARGEBACK") {
+      chargeStatus = "chargeback";
     }
 
     // Check if address is complete

@@ -285,6 +285,14 @@ export default function IndieKitPage() {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
+  // Refunded / charged-back backers stay visible in the Backers tab with a
+  // label, but they are no longer orders: every fulfilment, lock, count and
+  // workflow view gets only the active set.
+  const activeBackers = useMemo(
+    () => backers.filter((b) => b.status !== "refunded" && b.status !== "chargeback"),
+    [backers]
+  );
+
   const filteredBackers = useMemo(() => {
     const query = debouncedSearchQuery.toLowerCase();
     return backers.filter((backer) => {
@@ -507,7 +515,7 @@ export default function IndieKitPage() {
     const actionConfig = actionMap[stepId];
     if (!actionConfig) return;
 
-    const pledgeIds = backers.map(b => b.id);
+    const pledgeIds = activeBackers.map(b => b.id);
     if (pledgeIds.length === 0) {
       toast.info("No backers to process");
       return;
@@ -679,7 +687,7 @@ export default function IndieKitPage() {
             <WorkflowProgress
               workflowSteps={workflowSteps}
               stats={stats}
-              backers={backers}
+              backers={activeBackers}
               workflowActionLoading={workflowActionLoading}
               onWorkflowAction={handleWorkflowAction}
               onNavigateToTab={handleNavigateFromWorkflow}
@@ -815,7 +823,7 @@ export default function IndieKitPage() {
               {activeSection === "always" && activeAlwaysTab === "dashboard" && (
                 <DashboardTab
                   stats={stats}
-                  backers={backers}
+                  backers={activeBackers}
                   timeline={timeline}
                   projectId={selectedProjectId}
                   onSwitchTab={(tab) => {
@@ -927,7 +935,7 @@ export default function IndieKitPage() {
                   onRefresh={fetchData}
                   surveyQuestions={surveyQuestions}
                   stats={stats}
-                  backers={backers}
+                  backers={activeBackers}
                   surveyAddons={surveyAddons}
                   onOpenAddonDialog={() => setIsAddonDialogOpen(true)}
                   onEditAddon={(addon) => {
@@ -940,7 +948,7 @@ export default function IndieKitPage() {
               {activeSection === "phase" && activePhaseTab === "order-lock" && (
                 <OrderLockTab
                   projectId={selectedProjectId}
-                  backers={backers}
+                  backers={activeBackers}
                   onOpenBackerDetail={openBackerDetail}
                 />
               )}
@@ -952,7 +960,7 @@ export default function IndieKitPage() {
               {activeSection === "phase" && activePhaseTab === "finalize" && (
                 <FinalizeTab
                   stats={stats}
-                  backers={backers}
+                  backers={activeBackers}
                   workflowActionLoading={workflowActionLoading}
                   onWorkflowAction={handleWorkflowAction}
                 />

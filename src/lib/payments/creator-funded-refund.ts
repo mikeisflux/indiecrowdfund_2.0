@@ -907,6 +907,88 @@ export const isFundedRefundKey = (key: string | null | undefined): key is string
 // ── Admin resolution ─────────────────────────────────────────────────────
 
 /**
+ * The payout impact of this refund measured against the ledger as it stood
+ * BEFORE the refund. If a webhook already flipped the pledge REFUNDED (the
+ * DC refund.completed hook does, on the first leg of a multi-charge
+ * refund), the pledge has left the COMPLETED totals and has to be put back
+ * for the "before" picture.
+ */
+async function impactForRecord(
+  pledge: PledgeForRefund,
+  record: { amount: unknown; isPartial: boolean }
+): Promise<{ balanceCredit: number; feesRetained: number }> {
+  const inputs = await loadRefundImpactInputs(pledge.projectId);
+  const amount = Number(record.amount);
+  if (!inputs) return { balanceCredit: amount, feesRetained: 0 };
+  const alreadyOut = !record.isPartial && pledge.status !== "COMPLETED";
+  return computeRefundBalanceImpact({
+    ...inputs,
+    totalRaised: alreadyOut ? r2(inputs.totalRaised + Number(pledge.amount)) : inputs.totalRaised,
+    backerCount: alreadyOut ? inputs.backerCount + 1 : inputs.backerCount,
+    refundAmount: amount,
+    isPartial: record.isPartial,
+  });
+}
+
+/** Dollars this record has already returned to the backer, from the ledger rows it wrote. */
+export async function fundedRefundSentSoFar(recordId: string, pledgeId: string): Promise<number> {
+  const rows = await db.divinityCoinTransaction.findMany({
+    where: { pledgeId, type: "REFUND", metadata: { contains: recordId } },
+    select: { amount: true },
+  });
+  return r2(rows.reduce((s: number, r: { amount: unknown }) => s + Math.abs(Number(r.amount)), 0));
+}
+
+/**
+ * A DivinityCoin refund that stopped part-way (one charge refunded, the
+ * next refused): send what is still owed to the backer and finish the
+ * bookkeeping. The idempotent refund keys make this safe to press twice.
+ */
+export async function completeFundedRefundRemainder(
+  recordId: string,
+  adminId: string
+): Promise<{ ok: boolean; error?: string; sent?: number }> {
+  const record = await db.creatorFundedRefund.findUnique({ where: { id: recordId } });
+  if (!record) return { ok: false, error: "Record not found" };
+  if (record.status !== "NEEDS_REVIEW" && record.status !== "CHARGED") {
+    return { ok: false, error: `Only a record under review can be completed (this one is ${record.status})` };
+  }
+  if (record.processor !== "DIVINITYCOIN") {
+    return { ok: false, error: `Only DivinityCoin refunds can be completed from here; send the ${record.processor} refund by hand, then mark it refunded.` };
+  }
+  const pledge = await loadPledge(record.pledgeId);
+  if (!pledge) return { ok: false, error: "Pledge not found" };
+  const waived = isAdminRole(pledge.project.creator.role);
+  const amount = Number(record.amount);
+  const sentSoFar = await fundedRefundSentSoFar(recordId, pledge.id);
+  const remaining = r2(amount - sentSoFar);
+
+  let reference = record.refundReference;
+  if (remaining > 0.005) {
+    const res = await refundDcPledge({
+      pledge: { id: pledge.id, userId: pledge.userId, divinityCoinPaymentId: pledge.divinityCoinPaymentId, metadata: pledge.metadata },
+      amountCents: Math.round(remaining * 100),
+      reason: record.reason,
+      requestedBy: "admin",
+      purpose: "creator-funded-refund",
+      description: `Refund for pledge on "${pledge.project.title}" — funded by creator's card (remainder)`,
+      ledgerMetadata: { fundedByCreatorCard: !waived, creatorFundedRefundId: recordId, projectId: pledge.projectId, completedByAdmin: adminId },
+      excludeBalanceCharges: record.isPartial,
+    });
+    if (!res.success) {
+      await db.creatorFundedRefund.update({ where: { id: recordId }, data: { refundError: res.error.slice(0, 500) } });
+      return { ok: false, error: res.error };
+    }
+    reference = [reference, ...res.refunds.map((r) => r.refundId ?? r.paymentIntentId)].filter(Boolean).join(",");
+  }
+
+  const impact = await impactForRecord(pledge, record);
+  await finalizeRefund(recordId, pledge, amount, record.isPartial, record.reason, record.notifyBacker, reference, impact, waived);
+  auditLog({ action: "CREATOR_FUNDED_REFUND", actorId: adminId, targetType: "PROJECT", targetId: pledge.projectId, details: { recordId, completedRemainder: remaining } });
+  return { ok: true, sent: remaining };
+}
+
+/**
  * An admin checked the processor for a NEEDS_REVIEW record. `refunded`
  * means the backer did get the money: finish the bookkeeping. Otherwise the
  * record is closed; any card charge is for the admin to reverse from the
@@ -925,19 +1007,11 @@ export async function resolveFundedRefundReview(
   if (!pledge) return { ok: false, error: "Pledge not found" };
   const waived = isAdminRole(pledge.project.creator.role);
   if (refunded) {
-    const inputs = await loadRefundImpactInputs(pledge.projectId);
-    const impact = inputs
-      ? computeRefundBalanceImpact({ ...inputs, refundAmount: Number(record.amount), isPartial: record.isPartial })
-      : { balanceCredit: Number(record.amount), feesRetained: 0 };
-    if (pledge.status !== "COMPLETED") {
-      // Something else already flipped the pledge; just close the record as done.
-      await db.creatorFundedRefund.update({
-        where: { id: recordId },
-        data: { status: "COMPLETED", completedAt: new Date(), refundedAt: new Date(), refundError: `Resolved by admin: ${note}`.slice(0, 500), balanceCredit: waived ? 0 : impact.balanceCredit, feesRetained: waived ? 0 : impact.feesRetained },
-      });
-    } else {
-      await finalizeRefund(recordId, pledge, Number(record.amount), record.isPartial, record.reason, record.notifyBacker, record.refundReference, impact, waived);
-    }
+    const impact = await impactForRecord(pledge, record);
+    // finalizeRefund copes with a pledge a webhook already flipped: the
+    // status CAS simply finds nothing to do and the totals stay as the
+    // webhook left them.
+    await finalizeRefund(recordId, pledge, Number(record.amount), record.isPartial, `${record.reason} (resolved by admin: ${note})`, record.notifyBacker, record.refundReference, impact, waived);
   } else {
     await db.creatorFundedRefund.update({
       where: { id: recordId },

@@ -17,6 +17,8 @@ export interface CreatorFundedRefundEntry {
   pledgeId: string;
   status: "AWAITING_CARD" | "CHARGED" | "COMPLETED" | "CHARGE_REVERSED" | "NEEDS_REVIEW" | "CANCELLED";
   amount: number;
+  /** Dollars actually returned to the backer so far. */
+  sentToBacker: number;
   isPartial: boolean;
   /** Credited into the payout balance (what the refund took off it). */
   balanceCredit: number;

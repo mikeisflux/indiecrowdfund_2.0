@@ -74,9 +74,9 @@ export interface Backer {
   reward: string;
   rewardId?: string;
   rewardAmount: number;
-  status: "not_pushed" | "push_errored" | "pushed" | "shipped";
+  status: "not_pushed" | "push_errored" | "pushed" | "shipped" | "refunded" | "chargeback";
   orderLockStatus?: "UNLOCKED" | "LOCK_REQUESTED" | "LOCKED" | "DECLINED";
-  chargeStatus: "not_charged" | "errored" | "charged" | "paypal_collected";
+  chargeStatus: "not_charged" | "errored" | "charged" | "paypal_collected" | "refunded" | "chargeback";
   paymentProcessor?: "STRIPE" | "DIVINITYCOIN" | "PAYPAL";
   // True for pledges that were migrated from Mentom Payments to
   // DivinityCoin and are still awaiting the backer to re-enter their
@@ -271,6 +271,8 @@ export const STATUS_COLORS: Record<Backer["status"], string> = {
   push_errored: "bg-red-100 text-red-700",
   pushed: "bg-yellow-100 text-yellow-700",
   shipped: "bg-green-100 text-green-700",
+  refunded: "bg-slate-200 text-slate-700",
+  chargeback: "bg-red-100 text-red-700",
 };
 
 export const STATUS_LABELS: Record<Backer["status"], string> = {
@@ -278,6 +280,8 @@ export const STATUS_LABELS: Record<Backer["status"], string> = {
   push_errored: "Push Errored",
   pushed: "Pushed",
   shipped: "Complete",
+  refunded: "Refunded",
+  chargeback: "Chargeback",
 };
 
 // Three-phase fulfillment workflow. See PHASES in ./constants.
