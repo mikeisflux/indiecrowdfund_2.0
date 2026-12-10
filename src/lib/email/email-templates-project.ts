@@ -73,6 +73,7 @@ export async function sendProjectSubmittedEmail(
     to: email,
     subject: `Your project "${projectTitle.replace(/[\r\n]/g, " ")}" is under review`,
     html,
+    skipUnsubscribeCheck: true, // The creator just submitted it: transactional
   });
 }
 
@@ -137,6 +138,9 @@ export async function sendProjectApprovedEmail(
     to: email,
     subject: `🎉 Your project "${projectTitle.replace(/[\r\n]/g, " ")}" has been approved!`,
     html,
+    // A review decision on a campaign the creator submitted is
+    // transactional: an unsubscribe from marketing must not hide it.
+    skipUnsubscribeCheck: true,
   });
 }
 
@@ -215,6 +219,7 @@ export async function sendProjectRejectedEmail(
     to: email,
     subject: `Update on your project "${projectTitle.replace(/[\r\n]/g, " ")}"`,
     html,
+    skipUnsubscribeCheck: true, // Review decision: transactional
   });
 }
 
@@ -279,6 +284,7 @@ export async function sendProjectChangesRequestedEmail(
     to: email,
     subject: `Changes requested for "${projectTitle.replace(/[\r\n]/g, " ")}"`,
     html,
+    skipUnsubscribeCheck: true, // Review decision: transactional
   });
 }
 

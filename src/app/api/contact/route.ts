@@ -178,13 +178,14 @@ export async function POST(req: NextRequest) {
       message: "Your message has been sent successfully.",
     });
   } catch (error) {
-    contactLogger.error({ err: formatError(error) }, "Contact form error:");
-
     if (error instanceof z.ZodError) {
+      // A visitor typing a bad email address is a 400, not an incident.
       const errorMessage = error.issues.map(issue => `${issue.path.join('.')}: ${issue.message}`).join(', ');
+      contactLogger.warn({ issues: error.issues.map((i) => `${i.path.join(".")}: ${i.message}`) }, "Contact form rejected");
       return NextResponse.json({ error: errorMessage }, { status: 400 });
     }
 
+    contactLogger.error({ err: formatError(error) }, "Contact form error:");
     return NextResponse.json(
       { error: "Failed to send message. Please try again later." },
       { status: 500 }
