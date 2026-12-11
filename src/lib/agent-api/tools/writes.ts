@@ -17,7 +17,8 @@ const Confirm = z.literal(true).describe("Must be true. Send only after the user
 
 defineTool({
   name: "extend_campaign",
-  description: "Push a live or funded campaign's end date out by N days. Refuses campaigns that are FAILED or CANCELLED, since refunds or wind-down have already run on those.",
+  description:
+    "Push a live or funded campaign's end date out by N days. A campaign still running gets N days added to its current end date. A campaign that has already ended is REOPENED: it goes back to LIVE and runs for N days from now (fundedAt is kept, so it closes as FUNDED again). Refuses campaigns that are FAILED or CANCELLED, since refunds or wind-down have already run on those, and refuses a campaign that has already been paid out.",
   scope: SCOPE_AGENT_WRITE,
   mutating: true,
   input: z.object({ project: PROJECT_REF, days: z.number().int().min(1).max(90), confirm: Confirm }),
@@ -25,10 +26,22 @@ defineTool({
     const p = await findProject(a.project);
     if (p.status !== "LIVE" && p.status !== "FUNDED") throw new ToolError(`"${p.title}" is ${p.status}; only LIVE or FUNDED campaigns can be extended.`);
     if (!p.endDate) throw new ToolError(`"${p.title}" has no end date to extend.`);
-    const newEnd = new Date(p.endDate.getTime() + a.days * 86_400_000);
-    await db.project.update({ where: { id: p.id }, data: { endDate: newEnd } });
-    log.info({ projectId: p.id, from: p.endDate, to: newEnd, keyId: ctx.key.id }, "agent extended campaign");
-    return { project: { slug: p.slug, title: p.title }, previousEndDate: p.endDate, newEndDate: newEnd };
+    const now = new Date();
+    const ended = p.endDate.getTime() <= now.getTime();
+    if (ended) {
+      // Money settled to the creator can't be reopened for more pledges
+      // without the payout ledger going wrong; that needs a human.
+      const paidOut = await db.divinityCoinSettlement.count({ where: { projectId: p.id, status: { in: ["PENDING", "INITIATED", "PROCESSING", "COMPLETED"] } } });
+      if (paidOut > 0) throw new ToolError(`"${p.title}" has already been paid out (${paidOut} settlement(s)); reopening it needs an admin.`);
+    }
+    const newEnd = new Date((ended ? now.getTime() : p.endDate.getTime()) + a.days * 86_400_000);
+    const reopened = ended && p.status === "FUNDED";
+    await db.project.updateMany({
+      where: { id: p.id, status: p.status },
+      data: { endDate: newEnd, ...(reopened ? { status: "LIVE" } : {}) },
+    });
+    log.info({ projectId: p.id, from: p.endDate, to: newEnd, reopened, keyId: ctx.key.id }, reopened ? "agent reopened campaign" : "agent extended campaign");
+    return { project: { slug: p.slug, title: p.title }, previousEndDate: p.endDate, newEndDate: newEnd, reopened, status: reopened ? "LIVE" : p.status };
   },
 });
 

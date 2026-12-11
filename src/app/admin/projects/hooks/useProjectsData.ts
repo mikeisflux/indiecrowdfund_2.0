@@ -588,6 +588,7 @@ export function useProjectsData() {
     submitMakeLive,
     syncAllProjectStats,
     fetchProjects,
+    fetchActiveProjects,
     // Expose setter so the UI can drop a project from the list
     // instantly after delete (no waiting for refetch).
     setUnsubmittedProjects,

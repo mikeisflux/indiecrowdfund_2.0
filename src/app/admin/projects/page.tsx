@@ -111,6 +111,7 @@ export default function ProjectsPage() {
     submitMakeLive,
     syncAllProjectStats,
     fetchProjects,
+    fetchActiveProjects,
   } = useProjectsData();
 
   if (isLoading) {
@@ -310,6 +311,7 @@ export default function ProjectsPage() {
                 project={selectedProject}
                 onMakeLive={handleMakeLive}
                 onDeactivate={handleDeactivate}
+                onStatusChanged={fetchActiveProjects}
               />
             </div>
           )}
@@ -458,6 +460,7 @@ export default function ProjectsPage() {
                 project={selectedProject}
                 onMakeLive={handleMakeLive}
                 onDeactivate={handleDeactivate}
+                onStatusChanged={fetchActiveProjects}
               />
             </div>
           )}

@@ -1,6 +1,7 @@
 "use client";
 
 import { apiFetch } from "@/lib/fetch-utils";
+import { toast } from "sonner";
 
 import { useState, useEffect } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -63,6 +64,8 @@ interface ActiveProjectPanelProps {
   onMakeLive: () => void;
   onDeactivate: () => void;
   onStatsUpdated?: (newStats: { currentAmount: number; backerCount: number }) => void;
+  /** Called after the campaign's status changed from inside the panel (reopen). */
+  onStatusChanged?: () => void;
 }
 
 export function ActiveProjectPanel({
@@ -70,7 +73,9 @@ export function ActiveProjectPanel({
   onMakeLive,
   onDeactivate,
   onStatsUpdated,
+  onStatusChanged,
 }: ActiveProjectPanelProps) {
+  const [isReopening, setIsReopening] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [isProcessingPledges, setIsProcessingPledges] = useState(false);
@@ -269,6 +274,36 @@ export function ActiveProjectPanel({
       setVerifyMessage("Error: Network request failed");
     } finally {
       setIsVerifying(false);
+    }
+  };
+
+  // Put a closed campaign back to LIVE for N days from now.
+  const handleReopen = async () => {
+    if (!project) return;
+    const answer = window.prompt(`Reopen "${project.title}" for how many days from now?`, "7");
+    if (answer === null) return;
+    const days = Number(answer);
+    if (!Number.isInteger(days) || days < 1 || days > 90) {
+      toast.error("Enter a whole number of days from 1 to 90");
+      return;
+    }
+    setIsReopening(true);
+    try {
+      const res = await apiFetch("/api/admin/projects/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId: project.id, action: "REOPEN", days, notes: `Reopened for ${days} days by admin` }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Failed to reopen campaign");
+      const newEnd = new Date(Date.now() + days * 86_400_000);
+      setCurrentEndDate(newEnd.toISOString());
+      toast.success(`Campaign reopened until ${newEnd.toLocaleDateString()}`);
+      onStatusChanged?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to reopen campaign");
+    } finally {
+      setIsReopening(false);
     }
   };
 
@@ -691,6 +726,24 @@ export function ActiveProjectPanel({
                 <CalendarClock className="mr-2 h-4 w-4" />
                 Adjust End Date
               </ToolButton>
+
+              {(project.status === "FUNDED" ||
+                (project.status === "LIVE" && !!currentEndDate && new Date(currentEndDate) <= new Date())) && (
+                <ToolButton
+                  variant="outline"
+                  onClick={handleReopen}
+                  disabled={isReopening}
+                  tooltip={
+                    <>
+                      <p className="font-semibold mb-1">Reopen Campaign</p>
+                      <p>Puts a closed campaign back to LIVE for N days from now, so it takes pledges again. The funded date is kept, so it closes as FUNDED again. Refused once a payout exists.</p>
+                    </>
+                  }
+                >
+                  {isReopening ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Zap className="mr-2 h-4 w-4" />}
+                  {isReopening ? "Reopening..." : "Reopen Campaign"}
+                </ToolButton>
+              )}
 
               <ToolButton
                 variant="outline"

@@ -59,6 +59,7 @@ export async function POST(request: Request) {
 
     let newStatus: string;
     let actionDescription: string;
+    let reopenEndDate: Date | null = null;
 
     switch (action) {
       case "DEACTIVATE":
@@ -106,6 +107,38 @@ export async function POST(request: Request) {
         actionDescription = "Campaign set to live by admin";
         break;
 
+      case "REOPEN": {
+        // A campaign that has closed (FUNDED, or LIVE with its end date
+        // behind it) runs again for `days` from now. fundedAt is kept, so
+        // the end-of-campaign cron closes it as FUNDED again. Refused once
+        // a payout has been created: the ledger can't take new pledges
+        // after settlement without an admin reconciling it by hand.
+        const ended = !!project.endDate && project.endDate.getTime() <= Date.now();
+        if (!(project.status === "FUNDED" || (project.status === "LIVE" && ended))) {
+          return NextResponse.json(
+            { error: "Only a campaign that has ended (funded, or live past its end date) can be reopened" },
+            { status: 400 }
+          );
+        }
+        const days = Number(body.days);
+        if (!Number.isInteger(days) || days < 1 || days > 90) {
+          return NextResponse.json({ error: "days must be a whole number from 1 to 90" }, { status: 400 });
+        }
+        const paidOut = await db.divinityCoinSettlement.count({
+          where: { projectId, status: { in: ["PENDING", "INITIATED", "PROCESSING", "COMPLETED"] } },
+        });
+        if (paidOut > 0) {
+          return NextResponse.json(
+            { error: `This campaign has ${paidOut} settlement(s) on record. Reopening it after a payout would corrupt the payout ledger.` },
+            { status: 400 }
+          );
+        }
+        reopenEndDate = new Date(Date.now() + days * 86_400_000);
+        newStatus = "LIVE";
+        actionDescription = `Campaign reopened for ${days} day${days === 1 ? "" : "s"}`;
+        break;
+      }
+
       default:
         return NextResponse.json(
           { error: "Invalid action" },
@@ -115,6 +148,7 @@ export async function POST(request: Request) {
 
     // Update the project status (and clear prelaunch data when going live)
     const updateData: Record<string, unknown> = { status: newStatus };
+    if (reopenEndDate) updateData.endDate = reopenEndDate;
     if (newStatus === "LIVE") {
       updateData.prelaunchActive = false;
       updateData.prelaunchDescription = null;
@@ -161,6 +195,7 @@ export async function POST(request: Request) {
       DEACTIVATE: "DEACTIVATE",
       REACTIVATE: "REACTIVATE",
       MAKE_LIVE: "REACTIVATE",
+      REOPEN: "REACTIVATE",
       SEND_TO_REVIEW: "SEND_TO_REVIEW",
     };
     const reviewAction = actionToReviewAction[action];
