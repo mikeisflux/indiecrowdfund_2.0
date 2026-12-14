@@ -5,6 +5,7 @@ import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { getR2Storage } from "@/lib/r2";
 import { safeFetchExternal } from "@/lib/safe-fetch";
+import { grantForFile } from "@/lib/digital-access";
 
 const streamLogger = logger.child({ module: "backer-digital-files-stream" });
 
@@ -39,36 +40,46 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "This file is still being uploaded by the creator" }, { status: 409 });
     }
 
-    // Verify access: user must have an active pledge for this project
-    // (PENDING = campaign backer, COMPLETED = charged/funded)
-    const pledge = await db.pledge.findFirst({
-      where: {
-        userId: session.user.id,
-        deletedAt: null,
-        projectId: file.projectId,
-        status: { in: ["PENDING", "COMPLETED"] },
-      },
-      include: {
-        addons: { select: { addonId: true } },
-      },
-    });
+    // Verify access: a redeemed access code for this file, or an active
+    // pledge for this project (PENDING = campaign backer, COMPLETED =
+    // charged/funded)
+    const grant = await grantForFile(session.user.id, file.id);
+    const pledge = grant
+      ? null
+      : await db.pledge.findFirst({
+          where: {
+            userId: session.user.id,
+            deletedAt: null,
+            projectId: file.projectId,
+            status: { in: ["PENDING", "COMPLETED"] },
+          },
+          include: {
+            addons: { select: { addonId: true } },
+          },
+        });
 
-    if (!pledge) {
+    if (!grant && !pledge) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
     // Check access control for the specific file
     let hasAccess = false;
-    const explicitDistribution = await db.digitalDistribution.findUnique({
-      where: {
-        digitalFileId_pledgeId: {
-          digitalFileId: file.id,
-          pledgeId: pledge.id,
-        },
-      },
-    });
+    const explicitDistribution = pledge
+      ? await db.digitalDistribution.findUnique({
+          where: {
+            digitalFileId_pledgeId: {
+              digitalFileId: file.id,
+              pledgeId: pledge.id,
+            },
+          },
+        })
+      : null;
 
-    if (explicitDistribution?.distributedAt) {
+    if (grant) {
+      hasAccess = true;
+    } else if (!pledge) {
+      hasAccess = false;
+    } else if (explicitDistribution?.distributedAt) {
       hasAccess = true;
     } else if (file.accessType === "ALL_BACKERS") {
       hasAccess = true;

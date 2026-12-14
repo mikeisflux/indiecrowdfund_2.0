@@ -58,7 +58,13 @@ export async function GET() {
       }
     > = {};
 
-    for (const dist of distributions) {
+    // Files held through an access code keep their progress on the grant.
+    const grants = await prisma.digitalAccessGrant.findMany({
+      where: { userId: session.user.id },
+      select: { digitalFileId: true, readingProgress: true, lastReadAt: true, readingStatus: true },
+    });
+
+    for (const dist of [...distributions, ...grants]) {
       if (dist.readingProgress) {
         const progress = dist.readingProgress as {
           currentPage?: number;
@@ -155,22 +161,34 @@ export async function POST(request: Request) {
           })
         : null;
 
-      if (!distribution) {
-        return NextResponse.json(
-          { error: "Distribution not found" },
-          { status: 404 }
-        );
+      if (distribution) {
+        // Update distribution with progress
+        await prisma.digitalDistribution.update({
+          where: { id: distribution.id },
+          data: {
+            readingProgress: { currentPage, totalPages },
+            lastReadAt: new Date(),
+            readingStatus,
+          },
+        });
+      } else {
+        // No pledge-based distribution: a file unlocked with an access code
+        // keeps its progress on the grant.
+        const grant = await prisma.digitalAccessGrant.updateMany({
+          where: { userId: session.user.id, digitalFileId: fileId },
+          data: {
+            readingProgress: { currentPage, totalPages },
+            lastReadAt: new Date(),
+            readingStatus,
+          },
+        });
+        if (grant.count === 0) {
+          return NextResponse.json(
+            { error: "Distribution not found" },
+            { status: 404 }
+          );
+        }
       }
-
-      // Update distribution with progress
-      await prisma.digitalDistribution.update({
-        where: { id: distribution.id },
-        data: {
-          readingProgress: { currentPage, totalPages },
-          lastReadAt: new Date(),
-          readingStatus,
-        },
-      });
     }
 
     return NextResponse.json({

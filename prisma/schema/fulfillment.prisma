@@ -219,6 +219,7 @@ model DigitalFile {
 
   distributions     DigitalDistribution[]
   distributionRules DistributionRule[]
+  accessGrants      DigitalAccessGrant[]
 
   @@index([projectId])
   @@index([uploadedById])
@@ -307,6 +308,68 @@ enum DistributionTriggerType {
   ALL_BACKERS // All backers get the file
   SPECIFIC_REWARD // Only backers of a specific reward tier
   SPECIFIC_ADDON // Only backers who purchased a specific addon
+}
+
+// ============================================
+// Digital access codes
+// ============================================
+// A creator-made code that grants digital files to anyone who redeems it in
+// their IndieCrowdfund library — the way to deliver a PDF to people who
+// backed the campaign somewhere else (Kickstarter) and have no pledge here.
+// Redeeming creates one DigitalAccessGrant per file; the backer routes treat
+// a grant like an explicit distribution. Added by add_digital_access_codes.sql.
+model DigitalAccessCode {
+  id        String  @id @default(cuid())
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  // Shown to the creator ("Kickstarter Discount Code"); the code is what backers type.
+  name String
+  code String @unique
+
+  // Files this code unlocks (DigitalFile ids on the same project).
+  digitalFileIds String[]
+
+  isActive       Boolean   @default(true)
+  maxRedemptions Int? // null = unlimited
+  expiresAt      DateTime?
+  redemptionCount Int      @default(0)
+
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  grants DigitalAccessGrant[]
+
+  @@index([projectId])
+}
+
+// One user's access to one file through a code. Carries its own reading
+// progress because DigitalDistribution is keyed by pledge and these users
+// have none.
+model DigitalAccessGrant {
+  id            String @id @default(cuid())
+  userId        String
+  digitalFileId String
+  accessCodeId  String
+
+  downloadedAt  DateTime?
+  downloadCount Int       @default(0)
+
+  readingProgress Json?
+  lastReadAt      DateTime?
+  readingStatus   ReadingStatus @default(UNREAD)
+
+  accessCode  DigitalAccessCode @relation(fields: [accessCodeId], references: [id], onDelete: Cascade)
+  digitalFile DigitalFile       @relation(fields: [digitalFileId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@unique([userId, digitalFileId])
+  @@index([userId])
+  @@index([accessCodeId])
+  @@index([digitalFileId])
 }
 
 enum DistributionRuleStatus {

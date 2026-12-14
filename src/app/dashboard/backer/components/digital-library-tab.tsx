@@ -38,6 +38,7 @@ import {
   ReaderView,
   LibraryToolbar,
 } from "./digital-library-sections";
+import { RedeemCodeCard } from "./digital-library-sections/redeem-code-card";
 
 // Main Component
 export function DigitalLibraryTab() {
@@ -569,6 +570,7 @@ export function DigitalLibraryTab() {
   if (libraryItems.length === 0) {
     return (
       <div className="space-y-6">
+        <RedeemCodeCard onRedeemed={fetchLibraryData} />
         <Card className="glass-card">
           <CardContent className="py-16 text-center">
             <Library className="h-12 w-12 mx-auto mb-4 text-amber-400" />
@@ -651,6 +653,9 @@ export function DigitalLibraryTab() {
           </div>
         )}
       </div>
+
+      {/* Redeem a creator's access code */}
+      <RedeemCodeCard onRedeemed={fetchLibraryData} compact />
 
       {/* Filters and Search */}
       <LibraryToolbar

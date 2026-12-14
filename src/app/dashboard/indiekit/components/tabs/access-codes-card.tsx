@@ -1,0 +1,293 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { KeyRound, Plus, Copy, Loader2, Trash2, Users } from "lucide-react";
+import { toast } from "sonner";
+import { apiFetch } from "@/lib/fetch-utils";
+import type { DigitalFile } from "../../types";
+
+interface AccessCode {
+  id: string;
+  name: string;
+  code: string;
+  digitalFileIds: string[];
+  files: { id: string; name: string }[];
+  isActive: boolean;
+  maxRedemptions: number | null;
+  expiresAt: string | null;
+  redemptionCount: number;
+  createdAt: string;
+}
+
+// Access codes: a code the creator hands to people who backed somewhere
+// else (Kickstarter) so they can unlock the campaign's digital files in
+// their IndieCrowdfund library without a pledge here.
+export function AccessCodesCard({ projectId, digitalFiles }: { projectId?: string; digitalFiles: DigitalFile[] }) {
+  const [codes, setCodes] = useState<AccessCode[] | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
+  const [name, setName] = useState("Kickstarter Discount Code");
+  const [customCode, setCustomCode] = useState("");
+  const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
+  const [maxRedemptions, setMaxRedemptions] = useState("");
+  const [expiresAt, setExpiresAt] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const readyFiles = digitalFiles.filter((f) => !f.uploadStatus || f.uploadStatus === "READY");
+
+  const load = useCallback(async () => {
+    if (!projectId) return;
+    try {
+      const res = await fetch(`/api/creator/indiekit/access-codes?projectId=${encodeURIComponent(projectId)}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      setCodes(data.codes || []);
+    } catch {
+      setCodes([]);
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const openCreate = () => {
+    setName("Kickstarter Discount Code");
+    setCustomCode("");
+    setSelectedFiles(readyFiles.map((f) => f.id));
+    setMaxRedemptions("");
+    setExpiresAt("");
+    setShowCreate(true);
+  };
+
+  const create = async () => {
+    if (!projectId) return;
+    if (selectedFiles.length === 0) {
+      toast.error("Pick at least one file the code unlocks");
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await apiFetch("/api/creator/indiekit/access-codes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId,
+          name: name.trim(),
+          code: customCode.trim() || undefined,
+          digitalFileIds: selectedFiles,
+          maxRedemptions: maxRedemptions ? Number(maxRedemptions) : null,
+          expiresAt: expiresAt ? new Date(`${expiresAt}T23:59:59`).toISOString() : null,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not create the code");
+      toast.success(`Code created: ${data.code.code}`);
+      setShowCreate(false);
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not create the code");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleActive = async (c: AccessCode) => {
+    if (!projectId) return;
+    setBusyId(c.id);
+    try {
+      const res = await apiFetch("/api/creator/indiekit/access-codes", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projectId, codeId: c.id, isActive: !c.isActive }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not update the code");
+      toast.success(c.isActive ? "Code turned off" : "Code turned on");
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not update the code");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const remove = async (c: AccessCode) => {
+    if (!projectId) return;
+    if (!confirm(`Delete "${c.name}" (${c.code})? Only possible while nobody has redeemed it.`)) return;
+    setBusyId(c.id);
+    try {
+      const res = await apiFetch(`/api/creator/indiekit/access-codes?projectId=${encodeURIComponent(projectId)}&codeId=${encodeURIComponent(c.id)}`, { method: "DELETE" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not delete the code");
+      toast.success("Code deleted");
+      await load();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not delete the code");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const copy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success("Copied");
+    } catch {
+      toast.error("Could not copy — select the code and copy it by hand");
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-start justify-between gap-3">
+        <div>
+          <CardTitle className="flex items-center gap-2">
+            <KeyRound className="h-5 w-5 text-teal-600" />
+            Access Codes
+          </CardTitle>
+          <CardDescription>
+            Give a code to people who backed you elsewhere (Kickstarter, conventions, your store). They create a free
+            IndieCrowdfund account, open their Digital Library, type the code, and your files appear.
+          </CardDescription>
+        </div>
+        <Button onClick={openCreate} variant="outline" disabled={readyFiles.length === 0} title={readyFiles.length === 0 ? "Upload a file first" : undefined}>
+          <Plus className="h-4 w-4 mr-2" />
+          Create Code
+        </Button>
+      </CardHeader>
+      <CardContent>
+        {codes === null ? (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" /> Loading codes…
+          </div>
+        ) : codes.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            No codes yet. Create one, then send it to your backers with the claim instructions.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {codes.map((c) => (
+              <div key={c.id} className="rounded-lg border p-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <p className="font-medium">{c.name}</p>
+                    <Badge className={c.isActive ? "bg-emerald-100 text-emerald-700" : "bg-muted text-muted-foreground"}>
+                      {c.isActive ? "Active" : "Off"}
+                    </Badge>
+                    {c.expiresAt && new Date(c.expiresAt) < new Date() && (
+                      <Badge variant="outline" className="border-amber-400 text-amber-700">Expired</Badge>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <code className="rounded bg-muted px-2 py-1 text-base font-mono tracking-wider">{c.code}</code>
+                    <Button size="sm" variant="ghost" onClick={() => copy(c.code)} title="Copy code">
+                      <Copy className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Unlocks: {c.files.map((f) => f.name).join(", ")}
+                  </p>
+                  <p className="text-xs text-muted-foreground flex items-center gap-1">
+                    <Users className="h-3 w-3" />
+                    {c.redemptionCount} redeemed{c.maxRedemptions ? ` of ${c.maxRedemptions}` : ""}
+                    {c.expiresAt ? ` · expires ${new Date(c.expiresAt).toLocaleDateString()}` : ""}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <div className="flex items-center gap-2">
+                    <Switch checked={c.isActive} disabled={busyId === c.id} onCheckedChange={() => toggleActive(c)} id={`code-${c.id}`} />
+                    <Label htmlFor={`code-${c.id}`} className="text-xs text-muted-foreground">On</Label>
+                  </div>
+                  {c.redemptionCount === 0 && (
+                    <Button size="sm" variant="ghost" className="text-red-600" disabled={busyId === c.id} onClick={() => remove(c)} title="Delete">
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+
+      <Dialog open={showCreate} onOpenChange={setShowCreate}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Create an access code</DialogTitle>
+            <DialogDescription>
+              Anyone with the code can unlock the files you pick below in their IndieCrowdfund Digital Library.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="ac-name">Name (only you see this)</Label>
+              <Input id="ac-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="ac-code">Code (leave blank to generate one)</Label>
+              <Input
+                id="ac-code"
+                value={customCode}
+                onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
+                placeholder="e.g. PUPPET2-KS"
+                maxLength={40}
+                className="font-mono tracking-wider"
+              />
+              <p className="text-xs text-muted-foreground">Letters, numbers and hyphens. At least 6 characters. Not case-sensitive.</p>
+            </div>
+            <div className="space-y-2">
+              <Label>Files this code unlocks</Label>
+              <div className="space-y-2 rounded-md border p-3 max-h-48 overflow-y-auto">
+                {readyFiles.map((f) => (
+                  <label key={f.id} className="flex items-center gap-2 text-sm cursor-pointer">
+                    <Checkbox
+                      checked={selectedFiles.includes(f.id)}
+                      onCheckedChange={(v) =>
+                        setSelectedFiles((prev) => (v === true ? [...new Set([...prev, f.id])] : prev.filter((id) => id !== f.id)))
+                      }
+                    />
+                    <span className="truncate">{f.name}</span>
+                    <span className="text-xs text-muted-foreground ml-auto shrink-0">{f.size}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="ac-max">Max redemptions (optional)</Label>
+                <Input id="ac-max" type="number" min={1} value={maxRedemptions} onChange={(e) => setMaxRedemptions(e.target.value)} placeholder="Unlimited" />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="ac-exp">Expires (optional)</Label>
+                <Input id="ac-exp" type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />
+              </div>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowCreate(false)} disabled={saving}>Cancel</Button>
+            <Button onClick={create} disabled={saving || !name.trim() || selectedFiles.length === 0} className="bg-teal-600 hover:bg-teal-700">
+              {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <KeyRound className="h-4 w-4 mr-2" />}
+              Create code
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </Card>
+  );
+}

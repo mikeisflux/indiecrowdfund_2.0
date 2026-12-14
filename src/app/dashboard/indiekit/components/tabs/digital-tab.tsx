@@ -42,6 +42,7 @@ import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import { uploadDigitalFileChunked, ChunkedUploadError } from "@/lib/digital-upload-client";
 import type { DigitalFile, DistributionRule, FulfillmentStats } from "../../types";
+import { AccessCodesCard } from "./access-codes-card";
 
 interface DigitalTabProps {
   stats: FulfillmentStats | null;
@@ -496,6 +497,9 @@ export function DigitalTab({
           )}
         </CardContent>
       </Card>
+
+      {/* Access codes for people with no pledge here (Kickstarter backers) */}
+      <AccessCodesCard projectId={projectId} digitalFiles={digitalFiles} />
 
       {/* Uploaded Files */}
       <Card>

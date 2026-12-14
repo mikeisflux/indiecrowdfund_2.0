@@ -6,6 +6,7 @@ const backerDigitalFilesLogger = logger.child({ module: "backer-digital-files" }
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { getR2Storage } from "@/lib/r2";
+import { grantForFile, grantedFileIds, recordGrantDownload } from "@/lib/digital-access";
 
 // CORS headers for API responses
 const corsHeaders = {
@@ -66,14 +67,21 @@ export async function GET(request: NextRequest) {
     // Get project IDs from pledges
     const projectIds = Array.from(new Set(pledges.map((p) => p.projectId)));
 
-    if (projectIds.length === 0) {
+    // Files unlocked with a creator's access code (no pledge on the project).
+    const granted = await grantedFileIds(session.user.id);
+
+    if (projectIds.length === 0 && granted.size === 0) {
       return NextResponse.json({ files: [], projects: [] }, { headers: corsHeaders });
     }
 
-    // Get all digital files for these projects
+    // Get all digital files for these projects, plus code-unlocked files
     const allFiles = await db.digitalFile.findMany({
       where: {
-        projectId: { in: projectIds },
+        OR: [
+          { projectId: { in: projectIds } },
+          { id: { in: [...granted] } },
+        ],
+        ...(projectId ? { projectId } : {}),
         // An upload still in progress has no object behind it yet.
         uploadStatus: "READY",
       },
@@ -113,8 +121,9 @@ export async function GET(request: NextRequest) {
 
     // Filter files based on access control OR explicit distribution
     const accessibleFiles = allFiles.filter((file: typeof allFiles[number]) => {
-      // If the file was explicitly distributed to this backer, it's accessible
-      if (explicitlyDistributedFileIds.has(file.id)) {
+      // If the file was explicitly distributed to this backer, or unlocked
+      // with an access code, it's accessible
+      if (explicitlyDistributedFileIds.has(file.id) || granted.has(file.id)) {
         return true;
       }
 
@@ -168,9 +177,13 @@ export async function GET(request: NextRequest) {
       };
     });
 
-    // Group by project for UI
-    const projectsWithFiles = projectIds.map((pid) => {
-      const project = pledges.find((p) => p.projectId === pid)?.project;
+    // Group by project for UI. Code-unlocked files can belong to a project
+    // the user never pledged on; their project comes from the file itself.
+    const allProjectIds = Array.from(new Set([...projectIds, ...filesWithStatus.map((f: typeof filesWithStatus[number]) => f.projectId)]));
+    const projectsWithFiles = allProjectIds.map((pid) => {
+      const project =
+        pledges.find((p) => p.projectId === pid)?.project ??
+        filesWithStatus.find((f: typeof filesWithStatus[number]) => f.projectId === pid)?.project;
       const files = filesWithStatus.filter((f: typeof filesWithStatus[number]) => f.projectId === pid);
       return {
         ...project,
@@ -227,22 +240,26 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "File not found" }, { status: 404, headers: corsHeaders });
     }
 
-    // Get user's pledge for this project (PENDING = campaign backer, COMPLETED = charged/funded)
-    const pledge = await db.pledge.findFirst({
-      where: {
-        userId: session.user.id,
-        deletedAt: null,
-        projectId: file.projectId,
-        status: { in: ["PENDING", "COMPLETED"] },
-      },
-      include: {
-        addons: {
-          select: { addonId: true },
-        },
-      },
-    });
+    // A redeemed access code for this file, or the user's pledge for this
+    // project (PENDING = campaign backer, COMPLETED = charged/funded)
+    const grant = await grantForFile(session.user.id, file.id);
+    const pledge = grant
+      ? null
+      : await db.pledge.findFirst({
+          where: {
+            userId: session.user.id,
+            deletedAt: null,
+            projectId: file.projectId,
+            status: { in: ["PENDING", "COMPLETED"] },
+          },
+          include: {
+            addons: {
+              select: { addonId: true },
+            },
+          },
+        });
 
-    if (!pledge) {
+    if (!grant && !pledge) {
       return NextResponse.json(
         { error: "No valid pledge found for this project" },
         { status: 403, headers: corsHeaders }
@@ -250,18 +267,24 @@ export async function POST(request: NextRequest) {
     }
 
     // Check if the file was explicitly distributed to this backer
-    const explicitDistribution = await db.digitalDistribution.findUnique({
-      where: {
-        digitalFileId_pledgeId: {
-          digitalFileId: file.id,
-          pledgeId: pledge.id,
-        },
-      },
-    });
+    const explicitDistribution = pledge
+      ? await db.digitalDistribution.findUnique({
+          where: {
+            digitalFileId_pledgeId: {
+              digitalFileId: file.id,
+              pledgeId: pledge.id,
+            },
+          },
+        })
+      : null;
 
     let hasAccess = false;
 
-    if (explicitDistribution?.distributedAt) {
+    if (grant) {
+      hasAccess = true;
+    } else if (!pledge) {
+      hasAccess = false;
+    } else if (explicitDistribution?.distributedAt) {
       // File was explicitly distributed to this backer — grant access
       hasAccess = true;
     } else if (file.accessType === "ALL_BACKERS") {
@@ -324,26 +347,30 @@ export async function POST(request: NextRequest) {
       contentType: file.mimeType || undefined,
     });
 
-    // Update or create distribution record
-    await db.digitalDistribution.upsert({
-      where: {
-        digitalFileId_pledgeId: {
+    // Update or create distribution record (or the grant's counters)
+    if (grant) {
+      await recordGrantDownload(grant.id);
+    } else if (pledge) {
+      await db.digitalDistribution.upsert({
+        where: {
+          digitalFileId_pledgeId: {
+            digitalFileId: file.id,
+            pledgeId: pledge.id,
+          },
+        },
+        update: {
+          downloadedAt: new Date(),
+          downloadCount: { increment: 1 },
+        },
+        create: {
           digitalFileId: file.id,
           pledgeId: pledge.id,
+          distributedAt: new Date(),
+          downloadedAt: new Date(),
+          downloadCount: 1,
         },
-      },
-      update: {
-        downloadedAt: new Date(),
-        downloadCount: { increment: 1 },
-      },
-      create: {
-        digitalFileId: file.id,
-        pledgeId: pledge.id,
-        distributedAt: new Date(),
-        downloadedAt: new Date(),
-        downloadCount: 1,
-      },
-    });
+      });
+    }
 
     // Update file download count
     await db.digitalFile.update({

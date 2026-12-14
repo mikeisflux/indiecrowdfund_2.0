@@ -5,6 +5,7 @@ import { logger } from "@/lib/logger";
 const backerDigitalLibraryLogger = logger.child({ module: "backer-digital-library" });
 import { auth } from "@/lib/auth";
 import { db as prisma } from "@/lib/db";
+import { grantedFileIds } from "@/lib/digital-access";
 
 export const dynamic = "force-dynamic";
 
@@ -69,10 +70,14 @@ export async function GET(request: Request) {
       const projectIds = userPledges.map(p => p.projectId);
       const pledgeIds = userPledges.map(p => p.id);
 
-      // Fetch all digital files from projects user has backed
+      // Files unlocked with a creator's access code (no pledge needed).
+      const granted = await grantedFileIds(session.user.id);
+
+      // Fetch all digital files from projects user has backed, plus any
+      // file a code unlocked for them.
       const digitalFiles = await prisma.digitalFile.findMany({
         where: {
-          projectId: { in: projectIds },
+          OR: [{ projectId: { in: projectIds } }, { id: { in: [...granted] } }],
           uploadStatus: "READY",
           ...(fileType === "pdf"
             ? {
@@ -112,8 +117,9 @@ export async function GET(request: Request) {
 
       // Filter files using accessType — same logic as the stream/download routes
       for (const file of digitalFiles) {
-        // Explicitly distributed to this backer always grants access
-        if (explicitlyDistributedFileIds.has(file.id)) {
+        // Explicitly distributed to this backer, or unlocked with a code,
+        // always grants access
+        if (explicitlyDistributedFileIds.has(file.id) || granted.has(file.id)) {
           libraryItems.push({
             id: `cf_${file.id}`,
             title: file.name,
