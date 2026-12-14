@@ -9,8 +9,10 @@ const log = logger.child({ module: "digital-library-redeem" });
 
 export const dynamic = "force-dynamic";
 
-// POST /api/backer/digital-library/redeem { code }
+// POST /api/backer/digital-library/redeem { code, backerNumber? }
 // Unlocks the files behind a creator's access code for the signed-in user.
+// backerNumber is the Kickstarter backer number, needed only for codes the
+// creator marked "require backer number".
 export async function POST(req: NextRequest) {
   try {
     const session = await auth();
@@ -26,9 +28,10 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json().catch(() => ({}));
     const code = typeof body.code === "string" ? body.code.trim() : "";
+    const backerNumber = typeof body.backerNumber === "string" ? body.backerNumber.trim().slice(0, 40) : undefined;
     if (!code) return NextResponse.json({ error: "Enter a code" }, { status: 400 });
 
-    const result = await redeemAccessCode(session.user.id, code);
+    const result = await redeemAccessCode(session.user.id, code, backerNumber);
     if (!result.ok) {
       return NextResponse.json({ error: result.error, code: result.code }, { status: result.code === "NOT_FOUND" ? 404 : 400 });
     }

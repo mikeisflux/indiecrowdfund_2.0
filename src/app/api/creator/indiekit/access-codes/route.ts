@@ -36,6 +36,8 @@ function serialize(c: {
   maxRedemptions: number | null;
   expiresAt: Date | null;
   redemptionCount: number;
+  requireBackerNumber: boolean;
+  qualifyingItems: string[];
   createdAt: Date;
 }, fileNames: Map<string, string>) {
   return {
@@ -48,6 +50,8 @@ function serialize(c: {
     maxRedemptions: c.maxRedemptions,
     expiresAt: c.expiresAt?.toISOString() ?? null,
     redemptionCount: c.redemptionCount,
+    requireBackerNumber: c.requireBackerNumber,
+    qualifyingItems: c.qualifyingItems,
     createdAt: c.createdAt.toISOString(),
   };
 }
@@ -83,6 +87,8 @@ const createSchema = z.object({
   digitalFileIds: z.array(z.string().min(1)).min(1).max(50),
   maxRedemptions: z.number().int().min(1).max(1_000_000).nullable().optional(),
   expiresAt: z.string().datetime().nullable().optional(),
+  requireBackerNumber: z.boolean().optional(),
+  qualifyingItems: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -93,9 +99,13 @@ export async function POST(req: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.issues[0]?.message || "Invalid request" }, { status: 400 });
     }
-    const { projectId, name, digitalFileIds, maxRedemptions, expiresAt } = parsed.data;
+    const { projectId, name, digitalFileIds, maxRedemptions, expiresAt, requireBackerNumber, qualifyingItems } = parsed.data;
     const project = await authorizedProject(session.user.id, projectId);
     if (!project) return NextResponse.json({ error: "Project not found or access denied" }, { status: 404 });
+
+    if (requireBackerNumber && (await db.externalBackerRecord.count({ where: { projectId } })) === 0) {
+      return NextResponse.json({ error: "Import your Kickstarter backer report first — there is nothing to check backer numbers against yet." }, { status: 400 });
+    }
 
     // Only this campaign's uploaded, finished files can be attached.
     const files = await db.digitalFile.findMany({
@@ -123,6 +133,8 @@ export async function POST(req: NextRequest) {
         digitalFileIds: [...new Set(digitalFileIds)],
         maxRedemptions: maxRedemptions ?? null,
         expiresAt: expiresAt ? new Date(expiresAt) : null,
+        requireBackerNumber: requireBackerNumber ?? false,
+        qualifyingItems: requireBackerNumber ? [...new Set(qualifyingItems ?? [])] : [],
         createdById: session.user.id,
       },
     });
@@ -142,6 +154,8 @@ const patchSchema = z.object({
   digitalFileIds: z.array(z.string().min(1)).min(1).max(50).optional(),
   maxRedemptions: z.number().int().min(1).max(1_000_000).nullable().optional(),
   expiresAt: z.string().datetime().nullable().optional(),
+  requireBackerNumber: z.boolean().optional(),
+  qualifyingItems: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
 });
 
 export async function PATCH(req: NextRequest) {
@@ -174,6 +188,8 @@ export async function PATCH(req: NextRequest) {
         ...(changes.digitalFileIds ? { digitalFileIds: [...new Set(changes.digitalFileIds)] } : {}),
         ...(changes.maxRedemptions !== undefined ? { maxRedemptions: changes.maxRedemptions } : {}),
         ...(changes.expiresAt !== undefined ? { expiresAt: changes.expiresAt ? new Date(changes.expiresAt) : null } : {}),
+        ...(changes.requireBackerNumber !== undefined ? { requireBackerNumber: changes.requireBackerNumber } : {}),
+        ...(changes.qualifyingItems ? { qualifyingItems: [...new Set(changes.qualifyingItems)] } : {}),
       },
     });
     if (updated.count === 0) return NextResponse.json({ error: "Code not found" }, { status: 404 });

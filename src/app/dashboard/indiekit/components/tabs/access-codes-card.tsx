@@ -16,10 +16,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { KeyRound, Plus, Copy, Loader2, Trash2, Users } from "lucide-react";
+import { KeyRound, Plus, Copy, Loader2, Trash2, Users, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/fetch-utils";
 import type { DigitalFile } from "../../types";
+import type { BackerReportSummary } from "./kickstarter-backers-card";
 
 interface AccessCode {
   id: string;
@@ -31,6 +32,8 @@ interface AccessCode {
   maxRedemptions: number | null;
   expiresAt: string | null;
   redemptionCount: number;
+  requireBackerNumber: boolean;
+  qualifyingItems: string[];
   createdAt: string;
 }
 
@@ -43,9 +46,12 @@ export function AccessCodesCard({
   createForFileId,
   onCreateHandled,
   onCodesLoaded,
+  backerReport,
 }: {
   projectId?: string;
   digitalFiles: DigitalFile[];
+  /** From the Kickstarter Backer Report card; enables "require backer number". */
+  backerReport?: BackerReportSummary | null;
   /** Set by the Uploaded Files list: open the dialog with just this file ticked. */
   createForFileId?: string | null;
   onCreateHandled?: () => void;
@@ -59,8 +65,13 @@ export function AccessCodesCard({
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
   const [maxRedemptions, setMaxRedemptions] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
+  const [requireBackerNumber, setRequireBackerNumber] = useState(false);
+  const [qualifyingItems, setQualifyingItems] = useState<string[]>([]);
+  const [customItem, setCustomItem] = useState("");
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const hasReport = !!backerReport && backerReport.total > 0;
 
   const readyFiles = digitalFiles.filter((f) => !f.uploadStatus || f.uploadStatus === "READY");
 
@@ -87,10 +98,13 @@ export function AccessCodesCard({
     setSelectedFiles(onlyFileId ? [onlyFileId] : readyFiles.map((f) => f.id));
     setMaxRedemptions("");
     setExpiresAt("");
+    setRequireBackerNumber(hasReport);
+    setQualifyingItems([]);
+    setCustomItem("");
     setShowCreate(true);
   // readyFiles is derived from the digitalFiles prop each render.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [digitalFiles]);
+  }, [digitalFiles, hasReport]);
 
   // "Create code" pressed on one file's row.
   useEffect(() => {
@@ -118,6 +132,8 @@ export function AccessCodesCard({
           digitalFileIds: selectedFiles,
           maxRedemptions: maxRedemptions ? Number(maxRedemptions) : null,
           expiresAt: expiresAt ? new Date(`${expiresAt}T23:59:59`).toISOString() : null,
+          requireBackerNumber,
+          qualifyingItems: requireBackerNumber ? qualifyingItems : [],
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -228,6 +244,13 @@ export function AccessCodesCard({
                   <p className="text-xs text-muted-foreground">
                     Unlocks: {c.files.map((f) => f.name).join(", ")}
                   </p>
+                  {c.requireBackerNumber && (
+                    <p className="text-xs text-emerald-700 flex items-center gap-1">
+                      <ShieldCheck className="h-3 w-3" />
+                      Backer # required
+                      {c.qualifyingItems.length > 0 ? ` · only backers with: ${c.qualifyingItems.join(", ")}` : " · any imported backer"}
+                    </p>
+                  )}
                   <p className="text-xs text-muted-foreground flex items-center gap-1">
                     <Users className="h-3 w-3" />
                     {c.redemptionCount} redeemed{c.maxRedemptions ? ` of ${c.maxRedemptions}` : ""}
@@ -292,6 +315,66 @@ export function AccessCodesCard({
                   </label>
                 ))}
               </div>
+            </div>
+            <div className="rounded-md border p-3 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <Label htmlFor="ac-require" className="flex items-center gap-1.5">
+                    <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                    Require a Kickstarter backer number
+                  </Label>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {hasReport
+                      ? `Checked against the ${backerReport!.total.toLocaleString()} backers you imported. Each number can be used by one account.`
+                      : "Import your Kickstarter backer report first to turn this on."}
+                  </p>
+                </div>
+                <Switch id="ac-require" checked={requireBackerNumber} disabled={!hasReport} onCheckedChange={setRequireBackerNumber} />
+              </div>
+              {requireBackerNumber && hasReport && (
+                <div className="space-y-2">
+                  <Label>Only backers whose pledge includes… (leave empty for any backer)</Label>
+                  <div className="space-y-1.5 rounded-md border p-2 max-h-40 overflow-y-auto">
+                    {backerReport!.items.map((it) => (
+                      <label key={it.sku} className="flex items-center gap-2 text-sm cursor-pointer">
+                        <Checkbox
+                          checked={qualifyingItems.includes(it.sku)}
+                          onCheckedChange={(v) =>
+                            setQualifyingItems((prev) => (v === true ? [...new Set([...prev, it.sku])] : prev.filter((x) => x !== it.sku)))
+                          }
+                        />
+                        <span className="truncate">{it.label}</span>
+                        {it.label !== it.sku && <span className="font-mono text-xs text-muted-foreground">{it.sku}</span>}
+                        <span className="text-xs text-muted-foreground ml-auto shrink-0">{it.backers}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="flex gap-2">
+                    <Input
+                      value={customItem}
+                      onChange={(e) => setCustomItem(e.target.value)}
+                      placeholder="Or type a SKU / reward title"
+                      className="h-8 text-sm"
+                      maxLength={120}
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={!customItem.trim()}
+                      onClick={() => {
+                        setQualifyingItems((prev) => [...new Set([...prev, customItem.trim()])]);
+                        setCustomItem("");
+                      }}
+                    >
+                      Add
+                    </Button>
+                  </div>
+                  {qualifyingItems.length > 0 && (
+                    <p className="text-xs text-muted-foreground">Qualifying: {qualifyingItems.join(", ")}</p>
+                  )}
+                </div>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">

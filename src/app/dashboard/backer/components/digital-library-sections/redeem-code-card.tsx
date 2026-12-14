@@ -14,6 +14,7 @@ import { apiFetch } from "@/lib/fetch-utils";
  */
 export function RedeemCodeCard({ onRedeemed, compact = false }: { onRedeemed: () => void; compact?: boolean }) {
   const [code, setCode] = useState("");
+  const [backerNumber, setBackerNumber] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
@@ -26,7 +27,7 @@ export function RedeemCodeCard({ onRedeemed, compact = false }: { onRedeemed: ()
       const res = await apiFetch("/api/backer/digital-library/redeem", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: trimmed }),
+        body: JSON.stringify({ code: trimmed, backerNumber: backerNumber.trim() || undefined }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -36,6 +37,7 @@ export function RedeemCodeCard({ onRedeemed, compact = false }: { onRedeemed: ()
       setMessage({ kind: "ok", text: data.message });
       toast.success(data.message);
       setCode("");
+      // Keep the backer number: the same backer usually has more than one code.
       onRedeemed();
     } catch {
       setMessage({ kind: "error", text: "Could not reach the server. Try again." });
@@ -55,12 +57,12 @@ export function RedeemCodeCard({ onRedeemed, compact = false }: { onRedeemed: ()
             <div>
               <p className="font-semibold leading-tight">Have a code?</p>
               <p className="text-xs text-muted-foreground">
-                Backed on Kickstarter? Enter the code from the creator to add your files.
+                Backed on Kickstarter? Enter the code from the creator, plus your Kickstarter backer # if they asked for it.
               </p>
             </div>
           </div>
           <form
-            className="flex flex-1 gap-2"
+            className="flex flex-1 flex-col gap-2 sm:flex-row"
             onSubmit={(e) => {
               e.preventDefault();
               redeem();
@@ -70,12 +72,21 @@ export function RedeemCodeCard({ onRedeemed, compact = false }: { onRedeemed: ()
               value={code}
               onChange={(e) => setCode(e.target.value.toUpperCase())}
               placeholder="Enter your code"
-              className="font-mono tracking-wider uppercase"
+              className="font-mono tracking-wider uppercase sm:flex-[3]"
               autoCapitalize="characters"
               autoCorrect="off"
               spellCheck={false}
               maxLength={40}
               aria-label="Access code"
+            />
+            <Input
+              value={backerNumber}
+              onChange={(e) => setBackerNumber(e.target.value.replace(/[^0-9]/g, ""))}
+              placeholder="Backer # (if asked)"
+              className="font-mono sm:flex-[1.3] sm:min-w-[9.5rem]"
+              inputMode="numeric"
+              maxLength={20}
+              aria-label="Kickstarter backer number"
             />
             <Button type="submit" disabled={busy || !code.trim()} className="bg-amber-500 hover:bg-amber-600 text-black shrink-0">
               {busy ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}

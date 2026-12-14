@@ -1,0 +1,100 @@
+import { describe, it, expect } from "vitest";
+import {
+  parseCsv,
+  parseKickstarterBackerReport,
+  backerQualifies,
+  normalizeBackerNumber,
+} from "../kickstarter-backer-report";
+
+const HEADER =
+  'Backer Number,Backer UID,Backer Name,Email,Reward Title,Backing Minimum,Reward ID,Bonus Support,Pledge Amount,Pledged At (UTC),Late Pledge,Fulfillment Status,Pledged Status,Notes,[Addon: 11362876] Digital PDF,[Addon: 11363397] Digital Puppet #1 Catch up,[Addon: 11362878] Digital Deluxe PDF,P2-D,P1-D,P2-DD,Survey Response (UTC),P1D SKU,P1D Count,P2D SKU,P2D Count,P2DD SKU,P2DD Count,"If you have any feedback for us, please let me know here!",Pledge Total Refunded';
+
+const ROWS = [
+  '2,748277998,John Averette Jr.,Indubudably@hotmail.com,Digital Deluxe PDF,$25.00,11350986,$0.00,$25.00,"2026/08/18, 22:25",false,Not provided,collected,,0,0,0,0,0,0,"2026/10/06, 23:39",P1D,0,P2D,0,P2DD,1,,$0.00',
+  '14,382776599,Jesse Tsao,oakleylord@hotmail.com,Digital PDF,$30.00,11350972,$0.00,$30.00,"2026/08/19, 03:08",false,Not provided,collected,,0,1,0,0,1,0,"2026/10/07, 02:55",P1D,1,P2D,1,P2DD,0,"Love it,\nthanks ""a lot""",$0.00',
+  ',,Broken Row,,Digital PDF,,,,,,,,,,0,0,0,0,0,0,,P1D,0,P2D,0,P2DD,0,,',
+  '14,382776599,Duplicate,dup@example.com,Digital PDF,$15.00,,,$15.00,,false,,collected,,0,0,0,0,0,0,,P1D,0,P2D,1,P2DD,0,,',
+];
+
+describe("parseCsv", () => {
+  it("handles quoted commas, doubled quotes and newlines inside quotes", () => {
+    const rows = parseCsv('a,"b,c","say ""hi""","line1\nline2"\r\n1,2,3,4\n');
+    expect(rows).toEqual([
+      ["a", "b,c", 'say "hi"', "line1\nline2"],
+      ["1", "2", "3", "4"],
+    ]);
+  });
+
+  it("strips a UTF-8 BOM", () => {
+    expect(parseCsv("﻿x,y\n1,2")[0]).toEqual(["x", "y"]);
+  });
+});
+
+describe("parseKickstarterBackerReport", () => {
+  const report = parseKickstarterBackerReport([HEADER, ...ROWS].join("\n"));
+
+  it("keeps one row per backer number and skips rows without one", () => {
+    expect(report.backers.map((b) => b.backerNumber)).toEqual(["2", "14"]);
+    expect(report.skipped).toBe(2);
+  });
+
+  it("lower-cases email and reads the pledge columns", () => {
+    const john = report.backers[0];
+    expect(john.email).toBe("indubudably@hotmail.com");
+    expect(john.backerUid).toBe("748277998");
+    expect(john.rewardTitle).toBe("Digital Deluxe PDF");
+    expect(john.pledgeAmount).toBe(25);
+    expect(john.pledgedStatus).toBe("collected");
+  });
+
+  it("collects reward, add-ons, short SKU columns and SKU/Count pairs with count > 0", () => {
+    const jesse = report.backers[1];
+    const skus = jesse.items.map((i) => i.sku).sort();
+    // "P1-D" (short column) and "P1D" (SKU/Count pair) are the same key, so one item.
+    expect(skus).toEqual(["P1-D", "P2D", "addon:11363397", "reward"].sort());
+    expect(jesse.items.find((i) => i.sku === "addon:11363397")?.label).toBe("Digital Puppet #1 Catch up");
+    expect(jesse.items.find((i) => i.sku === "reward")?.label).toBe("Digital PDF");
+    // Same item through two columns keeps the larger count rather than doubling.
+    expect(jesse.items.find((i) => i.sku === "P1-D")?.count).toBe(1);
+  });
+
+  it("summarises how many backers hold each item", () => {
+    const p2dd = report.itemSummary.find((i) => i.sku === "P2DD");
+    expect(p2dd?.backers).toBe(1);
+    const reward = report.itemSummary.find((i) => i.sku === "reward");
+    expect(reward?.backers).toBe(2);
+  });
+
+  it("refuses a file without a Backer Number column", () => {
+    expect(() => parseKickstarterBackerReport("Email,Name\na@b.c,A")).toThrow(/Backer Number/);
+  });
+});
+
+describe("backerQualifies", () => {
+  const report = parseKickstarterBackerReport([HEADER, ...ROWS].join("\n"));
+  const john = report.backers[0]; // Deluxe only
+  const jesse = report.backers[1]; // Digital PDF + Puppet #1 catch-up
+
+  it("matches SKUs ignoring case and punctuation", () => {
+    expect(backerQualifies(john, ["p2-dd"])).toBe(true);
+    expect(backerQualifies(john, ["P2D"])).toBe(false);
+    expect(backerQualifies(jesse, ["P2D", "P2DD"])).toBe(true);
+  });
+
+  it("matches add-on labels and reward titles", () => {
+    expect(backerQualifies(jesse, ["Digital Puppet #1 Catch up"])).toBe(true);
+    expect(backerQualifies(john, ["Digital Deluxe PDF"])).toBe(true);
+    expect(backerQualifies(john, ["Digital Puppet #1 Catch up"])).toBe(false);
+  });
+
+  it("treats an empty qualifying list as 'any backer'", () => {
+    expect(backerQualifies(john, [])).toBe(true);
+  });
+});
+
+describe("normalizeBackerNumber", () => {
+  it("keeps digits only", () => {
+    expect(normalizeBackerNumber(" #748 ")).toBe("748");
+    expect(normalizeBackerNumber("Backer No. 12")).toBe("12");
+  });
+});

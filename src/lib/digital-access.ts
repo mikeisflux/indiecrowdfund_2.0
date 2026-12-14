@@ -1,6 +1,7 @@
 import { randomBytes } from "crypto";
 import { db } from "@/lib/db";
 import { logger } from "@/lib/logger";
+import { backerQualifies, normalizeBackerNumber, type BackerItem } from "@/lib/fulfillment/kickstarter-backer-report";
 
 const log = logger.child({ module: "digital-access" });
 
@@ -29,15 +30,31 @@ export function generateAccessCode(prefix: string): string {
   return `${clean}-${tail.slice(0, 4)}-${tail.slice(4)}`;
 }
 
+export type RedeemFailure =
+  | "NOT_FOUND"
+  | "INACTIVE"
+  | "EXPIRED"
+  | "EXHAUSTED"
+  | "NO_FILES"
+  | "BACKER_NUMBER_REQUIRED"
+  | "BACKER_NOT_FOUND"
+  | "BACKER_CLAIMED"
+  | "BACKER_NOT_ELIGIBLE";
+
 export type RedeemOutcome =
   | { ok: true; projectTitle: string; files: { id: string; name: string }[]; alreadyHad: number }
-  | { ok: false; code: "NOT_FOUND" | "INACTIVE" | "EXPIRED" | "EXHAUSTED" | "NO_FILES"; error: string };
+  | { ok: false; code: RedeemFailure; error: string };
 
 /**
  * Redeem a code for a user. Idempotent for the same user: redeeming twice
  * grants nothing new and does not count a second redemption.
+ *
+ * Codes with `requireBackerNumber` also need `backerNumber`: the Kickstarter
+ * backer number (or backer UID) from the creator's imported backer report.
+ * The first account to redeem with a number owns it; the backer's pledge
+ * must include one of the code's qualifying items when any are set.
  */
-export async function redeemAccessCode(userId: string, rawCode: string): Promise<RedeemOutcome> {
+export async function redeemAccessCode(userId: string, rawCode: string, backerNumber?: string): Promise<RedeemOutcome> {
   const code = normalizeAccessCode(rawCode);
   if (code.length < 4) return { ok: false, code: "NOT_FOUND", error: "That code doesn't look right. Check it and try again." };
 
@@ -48,6 +65,41 @@ export async function redeemAccessCode(userId: string, rawCode: string): Promise
   if (!row) return { ok: false, code: "NOT_FOUND", error: "We couldn't find that code. Check the spelling, or ask the creator for a fresh one." };
   if (!row.isActive) return { ok: false, code: "INACTIVE", error: "This code has been turned off by the creator." };
   if (row.expiresAt && row.expiresAt.getTime() < Date.now()) return { ok: false, code: "EXPIRED", error: "This code has expired." };
+
+  let backerRecordId: string | null = null;
+  if (row.requireBackerNumber) {
+    const num = normalizeBackerNumber(backerNumber ?? "");
+    if (!num) {
+      return { ok: false, code: "BACKER_NUMBER_REQUIRED", error: "This code also needs your Kickstarter backer number. Type it in the Backer # box." };
+    }
+    const backer = await db.externalBackerRecord.findFirst({
+      where: { projectId: row.projectId, OR: [{ backerNumber: num }, { backerUid: num }] },
+      orderBy: { backerNumber: "asc" },
+    });
+    if (!backer) {
+      return {
+        ok: false,
+        code: "BACKER_NOT_FOUND",
+        error: `We couldn't find backer #${num} on this campaign's Kickstarter list. Check the number on your Kickstarter pledge, or contact the creator with the email you used on Kickstarter.`,
+      };
+    }
+    if (backer.claimedByUserId && backer.claimedByUserId !== userId) {
+      return {
+        ok: false,
+        code: "BACKER_CLAIMED",
+        error: `Backer #${backer.backerNumber} has already been used by another IndieCrowdfund account. If that wasn't you, contact the creator.`,
+      };
+    }
+    const items = Array.isArray(backer.items) ? (backer.items as unknown as BackerItem[]) : [];
+    if (!backerQualifies({ rewardTitle: backer.rewardTitle, items }, row.qualifyingItems)) {
+      return {
+        ok: false,
+        code: "BACKER_NOT_ELIGIBLE",
+        error: `Your Kickstarter pledge (backer #${backer.backerNumber}) didn't include this item. Check which code goes with the reward you backed.`,
+      };
+    }
+    backerRecordId = backer.id;
+  }
 
   const files = await db.digitalFile.findMany({
     where: { id: { in: row.digitalFileIds }, projectId: row.projectId, uploadStatus: "READY", replacesFileId: null },
@@ -64,6 +116,7 @@ export async function redeemAccessCode(userId: string, rawCode: string): Promise
 
   // Someone who already redeemed this code is just reopening the page.
   if (missing.length === 0) {
+    await claimBackerRecord(backerRecordId, userId);
     return { ok: true, projectTitle: row.project.title, files, alreadyHad: files.length };
   }
 
@@ -84,10 +137,26 @@ export async function redeemAccessCode(userId: string, rawCode: string): Promise
     if (firstTimeForThisCode) {
       await tx.digitalAccessCode.update({ where: { id: row.id }, data: { redemptionCount: { increment: 1 } } });
     }
+    if (backerRecordId) {
+      // updateMany with the null guard keeps a racing second account from
+      // overwriting the first claim.
+      await tx.externalBackerRecord.updateMany({
+        where: { id: backerRecordId, claimedByUserId: null },
+        data: { claimedByUserId: userId, claimedAt: new Date() },
+      });
+    }
   });
 
-  log.info({ userId, codeId: row.id, projectId: row.projectId, files: missing.length }, "Access code redeemed");
+  log.info({ userId, codeId: row.id, projectId: row.projectId, files: missing.length, backerRecordId }, "Access code redeemed");
   return { ok: true, projectTitle: row.project.title, files, alreadyHad: have.size };
+}
+
+async function claimBackerRecord(backerRecordId: string | null, userId: string): Promise<void> {
+  if (!backerRecordId) return;
+  await db.externalBackerRecord.updateMany({
+    where: { id: backerRecordId, claimedByUserId: null },
+    data: { claimedByUserId: userId, claimedAt: new Date() },
+  });
 }
 
 /** Ids of every file a user holds through a code. */

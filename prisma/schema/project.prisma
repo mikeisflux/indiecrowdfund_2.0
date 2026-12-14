@@ -107,6 +107,7 @@ model Project {
   paypalPayouts           PayPalPayout[]
   digitalFiles            DigitalFile[]
   digitalAccessCodes      DigitalAccessCode[]
+  externalBackers         ExternalBackerRecord[]
   collectionItems         ProjectCollectionItem[]
   notificationPrefs       ProjectNotificationPreference[]
   fulfillmentIntegrations FulfillmentIntegration[]

@@ -44,6 +44,7 @@ import { toast } from "sonner";
 import { uploadDigitalFileChunked, ChunkedUploadError } from "@/lib/digital-upload-client";
 import type { DigitalFile, DistributionRule, FulfillmentStats } from "../../types";
 import { AccessCodesCard } from "./access-codes-card";
+import { KickstarterBackersCard, type BackerReportSummary } from "./kickstarter-backers-card";
 
 interface DigitalTabProps {
   stats: FulfillmentStats | null;
@@ -87,6 +88,7 @@ export function DigitalTab({
   const [codeForFileId, setCodeForFileId] = useState<string | null>(null);
   const clearCodeForFile = useCallback(() => setCodeForFileId(null), []);
   const [accessCodes, setAccessCodes] = useState<{ id: string; code: string; name: string; isActive: boolean; digitalFileIds: string[] }[]>([]);
+  const [backerReport, setBackerReport] = useState<BackerReportSummary | null>(null);
   const codesForFile = (fileId: string) => accessCodes.filter((c) => c.digitalFileIds.includes(fileId));
 
   const handleBlastNotifications = async () => {
@@ -505,6 +507,9 @@ export function DigitalTab({
         </CardContent>
       </Card>
 
+      {/* Kickstarter backer report: lets codes verify a backer number */}
+      <KickstarterBackersCard projectId={projectId} onSummaryChange={setBackerReport} />
+
       {/* Access codes for people with no pledge here (Kickstarter backers) */}
       <AccessCodesCard
         projectId={projectId}
@@ -512,6 +517,7 @@ export function DigitalTab({
         createForFileId={codeForFileId}
         onCreateHandled={clearCodeForFile}
         onCodesLoaded={setAccessCodes}
+        backerReport={backerReport}
       />
 
       {/* Uploaded Files */}

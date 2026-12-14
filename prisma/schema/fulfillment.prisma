@@ -339,6 +339,14 @@ model DigitalAccessCode {
   expiresAt      DateTime?
   redemptionCount Int      @default(0)
 
+  // When set, the redeemer must also give a backer number that appears in
+  // the campaign's imported backer report (ExternalBackerRecord), and —
+  // if qualifyingItems is non-empty — that backer's pledge must include
+  // one of those items (SKU, add-on name or reward title, compared
+  // case-insensitively ignoring punctuation).
+  requireBackerNumber Boolean  @default(false)
+  qualifyingItems     String[] @default([])
+
   createdById String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @default(now()) @updatedAt
@@ -346,6 +354,40 @@ model DigitalAccessCode {
   grants DigitalAccessGrant[]
 
   @@index([projectId])
+}
+
+// One backer from another platform's backer report (Kickstarter's CSV
+// export). Imported by the creator in IndieKit → Digital Delivery so an
+// access code can insist on a backer number and only hand out the items
+// that backer actually paid for.
+model ExternalBackerRecord {
+  id        String  @id @default(cuid())
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  source       String @default("KICKSTARTER")
+  backerNumber String // Kickstarter "Backer Number" (sequential), digits only
+  backerUid    String? // Kickstarter "Backer UID" — accepted as an alternative
+  name         String?
+  email        String? // lower-cased
+  rewardTitle  String?
+  pledgeAmount Decimal? @db.Decimal(10, 2)
+  pledgedStatus String?
+
+  // [{ sku, label, count }] — reward title, SKU columns and add-ons with count > 0
+  items Json @default("[]")
+
+  // First IndieCrowdfund account that redeemed with this number owns it.
+  claimedByUserId String?
+  claimedAt       DateTime?
+
+  importedAt DateTime @default(now())
+  updatedAt  DateTime @default(now()) @updatedAt
+
+  @@unique([projectId, source, backerNumber])
+  @@index([projectId, email])
+  @@index([projectId, backerUid])
+  @@index([claimedByUserId])
 }
 
 // One user's access to one file through a code. Carries its own reading
