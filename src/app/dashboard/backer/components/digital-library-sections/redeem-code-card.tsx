@@ -4,19 +4,24 @@ import { useState } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { KeyRound, Loader2 } from "lucide-react";
+import { KeyRound, Loader2, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/fetch-utils";
 
 /**
  * "Have a code?" — redeem a creator's access code to unlock digital files
  * without a pledge on this site (Kickstarter backers, convention sales).
+ *
+ * IndieCrowdfund backers never need this: their files arrive through the
+ * campaign's distribution rules exactly as before. So in `compact` mode
+ * (a library that already has books) it collapses to one line until clicked.
  */
 export function RedeemCodeCard({ onRedeemed, compact = false }: { onRedeemed: () => void; compact?: boolean }) {
   const [code, setCode] = useState("");
   const [backerNumber, setBackerNumber] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [expanded, setExpanded] = useState(!compact);
 
   const redeem = async () => {
     const trimmed = code.trim();
@@ -45,6 +50,21 @@ export function RedeemCodeCard({ onRedeemed, compact = false }: { onRedeemed: ()
       setBusy(false);
     }
   };
+
+  if (!expanded) {
+    return (
+      <button
+        type="button"
+        onClick={() => setExpanded(true)}
+        className="flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
+        data-testid="redeem-code-toggle"
+      >
+        <KeyRound className="h-4 w-4 text-amber-400" />
+        Backed on Kickstarter? Redeem a code
+        <ChevronDown className="h-3.5 w-3.5" />
+      </button>
+    );
+  }
 
   return (
     <Card className="glass-card border-amber-500/30" data-testid="redeem-code-card">
