@@ -137,6 +137,10 @@ enum ActivityType {
   PUSH_FAILED
   ORDER_SHIPPED
   ORDER_DELIVERED
+  // Creator set an order's fulfilment status by hand, in either direction
+  // (e.g. Complete back to In Progress). Added by
+  // add_order_status_changed_activity.sql.
+  ORDER_STATUS_CHANGED
   DIGITAL_DISTRIBUTED
   ADDRESS_UPDATED
   REFUND_ISSUED

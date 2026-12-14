@@ -37,7 +37,21 @@ interface AccessCode {
 // Access codes: a code the creator hands to people who backed somewhere
 // else (Kickstarter) so they can unlock the campaign's digital files in
 // their IndieCrowdfund library without a pledge here.
-export function AccessCodesCard({ projectId, digitalFiles }: { projectId?: string; digitalFiles: DigitalFile[] }) {
+export function AccessCodesCard({
+  projectId,
+  digitalFiles,
+  createForFileId,
+  onCreateHandled,
+  onCodesLoaded,
+}: {
+  projectId?: string;
+  digitalFiles: DigitalFile[];
+  /** Set by the Uploaded Files list: open the dialog with just this file ticked. */
+  createForFileId?: string | null;
+  onCreateHandled?: () => void;
+  /** Lets the file list show which codes unlock each file. */
+  onCodesLoaded?: (codes: { id: string; code: string; name: string; isActive: boolean; digitalFileIds: string[] }[]) => void;
+}) {
   const [codes, setCodes] = useState<AccessCode[] | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("Kickstarter Discount Code");
@@ -57,23 +71,34 @@ export function AccessCodesCard({ projectId, digitalFiles }: { projectId?: strin
       if (!res.ok) return;
       const data = await res.json();
       setCodes(data.codes || []);
+      onCodesLoaded?.(data.codes || []);
     } catch {
       setCodes([]);
     }
-  }, [projectId]);
+  }, [projectId, onCodesLoaded]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  const openCreate = () => {
+  const openCreate = useCallback((onlyFileId?: string | null) => {
     setName("Kickstarter Discount Code");
     setCustomCode("");
-    setSelectedFiles(readyFiles.map((f) => f.id));
+    setSelectedFiles(onlyFileId ? [onlyFileId] : readyFiles.map((f) => f.id));
     setMaxRedemptions("");
     setExpiresAt("");
     setShowCreate(true);
-  };
+  // readyFiles is derived from the digitalFiles prop each render.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [digitalFiles]);
+
+  // "Create code" pressed on one file's row.
+  useEffect(() => {
+    if (createForFileId) {
+      openCreate(createForFileId);
+      onCreateHandled?.();
+    }
+  }, [createForFileId, openCreate, onCreateHandled]);
 
   const create = async () => {
     if (!projectId) return;
@@ -166,7 +191,7 @@ export function AccessCodesCard({ projectId, digitalFiles }: { projectId?: strin
             IndieCrowdfund account, open their Digital Library, type the code, and your files appear.
           </CardDescription>
         </div>
-        <Button onClick={openCreate} variant="outline" disabled={readyFiles.length === 0} title={readyFiles.length === 0 ? "Upload a file first" : undefined}>
+        <Button onClick={() => openCreate()} variant="outline" disabled={readyFiles.length === 0} title={readyFiles.length === 0 ? "Upload a file first" : undefined}>
           <Plus className="h-4 w-4 mr-2" />
           Create Code
         </Button>

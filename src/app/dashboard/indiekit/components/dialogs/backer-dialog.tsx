@@ -20,6 +20,9 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
 } from "@/components/ui/dropdown-menu";
 import {
   Eye,
@@ -444,6 +447,32 @@ export function BackerDialog({ open, onOpenChange, backer, availableAddons = [],
     }
   };
 
+  // Set this order's fulfilment status by hand, in either direction.
+  const handleSetFulfillmentStatus = async (status: "NOT_STARTED" | "IN_PROGRESS" | "SHIPPED" | "DELIVERED") => {
+    if (!backer?.projectId) {
+      toast.error("Missing project information");
+      return;
+    }
+    try {
+      const res = await apiFetch("/api/creator/indiekit/backers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "set_fulfillment_status",
+          pledgeIds: [backer.id],
+          projectId: backer.projectId,
+          fulfillmentStatus: status,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Failed to change status");
+      toast.success(`Status set to ${status.toLowerCase().replace("_", " ")}`);
+      onRefresh?.();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Failed to change status");
+    }
+  };
+
   const handleResendChargeRequest = async () => {
     if (!backer?.projectId) {
       toast.error("Missing project information");
@@ -593,6 +622,26 @@ export function BackerDialog({ open, onOpenChange, backer, availableAddons = [],
                     <Package className="h-4 w-4 mr-2" />
                     Push to Fulfillment
                   </DropdownMenuItem>
+                  {/* Set the fulfilment status by hand, in either direction:
+                      the way to take a Complete order back to In Progress. */}
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>
+                      <ClipboardList className="h-4 w-4 mr-2" />
+                      Change Status
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent>
+                      {([
+                        ["NOT_STARTED", "Not Pushed"],
+                        ["IN_PROGRESS", "In Progress (Pushed)"],
+                        ["SHIPPED", "Shipped"],
+                        ["DELIVERED", "Complete (Delivered)"],
+                      ] as const).map(([value, label]) => (
+                        <DropdownMenuItem key={value} onClick={() => handleSetFulfillmentStatus(value)}>
+                          {label}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem className="text-red-600" onClick={() => setShowCancelOrder(true)}>
                     Cancel Order

@@ -1,7 +1,7 @@
 "use client";
 
 import { apiFetch } from "@/lib/fetch-utils";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -34,6 +34,7 @@ import {
   Loader2,
   AlertTriangle,
   RefreshCw,
+  KeyRound,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -81,6 +82,12 @@ export function DigitalTab({
   const [replaceProgress, setReplaceProgress] = useState(0);
   const [replacePhase, setReplacePhase] = useState<"starting" | "uploading" | "finalizing">("starting");
   const [replaceNote, setReplaceNote] = useState<string | null>(null);
+  // Per-file access codes: "Create code" on a row opens the Access Codes
+  // dialog with only that file ticked; the row lists the codes that unlock it.
+  const [codeForFileId, setCodeForFileId] = useState<string | null>(null);
+  const clearCodeForFile = useCallback(() => setCodeForFileId(null), []);
+  const [accessCodes, setAccessCodes] = useState<{ id: string; code: string; name: string; isActive: boolean; digitalFileIds: string[] }[]>([]);
+  const codesForFile = (fileId: string) => accessCodes.filter((c) => c.digitalFileIds.includes(fileId));
 
   const handleBlastNotifications = async () => {
     if (!projectId) {
@@ -499,7 +506,13 @@ export function DigitalTab({
       </Card>
 
       {/* Access codes for people with no pledge here (Kickstarter backers) */}
-      <AccessCodesCard projectId={projectId} digitalFiles={digitalFiles} />
+      <AccessCodesCard
+        projectId={projectId}
+        digitalFiles={digitalFiles}
+        createForFileId={codeForFileId}
+        onCreateHandled={clearCodeForFile}
+        onCodesLoaded={setAccessCodes}
+      />
 
       {/* Uploaded Files */}
       <Card>
@@ -541,6 +554,20 @@ export function DigitalTab({
                       <p className="text-xs text-muted-foreground mt-1">
                         Uploaded {file.uploadedAt}
                       </p>
+                    )}
+                    {codesForFile(file.id).length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                        <KeyRound className="h-3.5 w-3.5 text-teal-600" />
+                        {codesForFile(file.id).map((c) => (
+                          <code
+                            key={c.id}
+                            title={`${c.name}${c.isActive ? "" : " (off)"}`}
+                            className={cn("rounded bg-muted px-1.5 py-0.5 text-xs font-mono tracking-wider", !c.isActive && "line-through opacity-60")}
+                          >
+                            {c.code}
+                          </code>
+                        ))}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -584,6 +611,16 @@ export function DigitalTab({
                     >
                       <RefreshCw className="h-4 w-4 mr-2" />
                       Replace
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setCodeForFileId(file.id)}
+                      title="Create an access code that unlocks only this file"
+                      disabled={(file.uploadStatus ?? "READY") !== "READY"}
+                    >
+                      <KeyRound className="h-4 w-4 mr-2" />
+                      Create code
                     </Button>
                     <Button
                       size="sm"

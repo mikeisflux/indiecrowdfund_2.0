@@ -21,6 +21,9 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
 } from "@/components/ui/dropdown-menu";
 import {
   Dialog,
@@ -228,7 +231,7 @@ export function BackersTab({
   };
 
   // Helper function for bulk actions
-  const performBulkAction = async (action: string, successMessage: string) => {
+  const performBulkAction = async (action: string, successMessage: string, extra: Record<string, unknown> = {}) => {
     if (!projectId || selectedBackers.length === 0) {
       toast.error("No backers selected or no project");
       return;
@@ -243,6 +246,7 @@ export function BackersTab({
           action,
           pledgeIds: selectedBackers,
           projectId,
+          ...extra,
         }),
       });
 
@@ -562,6 +566,29 @@ export function BackersTab({
                     <Check className="h-4 w-4 mr-2" />
                     Mark as Shipped
                   </DropdownMenuItem>
+                  {/* Any status, either direction — undoes a Mark as Shipped
+                      or takes Complete orders back to In Progress. */}
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger disabled={isProcessing}>
+                      <Check className="h-4 w-4 mr-2" />
+                      Change Status
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent>
+                      {([
+                        ["NOT_STARTED", "Not Pushed"],
+                        ["IN_PROGRESS", "In Progress (Pushed)"],
+                        ["SHIPPED", "Shipped"],
+                        ["DELIVERED", "Complete (Delivered)"],
+                      ] as const).map(([value, label]) => (
+                        <DropdownMenuItem
+                          key={value}
+                          onClick={() => performBulkAction("set_fulfillment_status", `Set {count} orders to ${label.toLowerCase()}`, { fulfillmentStatus: value })}
+                        >
+                          {label}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
                 </DropdownMenuContent>
               </DropdownMenu>
 

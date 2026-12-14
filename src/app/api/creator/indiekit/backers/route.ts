@@ -26,11 +26,15 @@ const bulkActionSchema = z.object({
     "push_to_fulfillment",
     "mark_shipped",
     "sync_tracking",
+    // Set the fulfilment status by hand, in either direction — the only way
+    // to take a "Complete" order back to in progress or not started.
+    "set_fulfillment_status",
   ]),
   pledgeIds: z.array(z.string()).optional(),
   sendToAll: z.boolean().optional(),
   projectId: z.string(),
   idempotencyKey: z.string().optional(),
+  fulfillmentStatus: z.enum(["NOT_STARTED", "IN_PROGRESS", "SHIPPED", "DELIVERED"]).optional(),
 });
 
 // POST - Perform bulk actions on backers
@@ -60,7 +64,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
     }
     bodyHint = body as typeof bodyHint;
-    const { action, pledgeIds: rawPledgeIds, sendToAll, projectId, idempotencyKey } = bulkActionSchema.parse(body);
+    const { action, pledgeIds: rawPledgeIds, sendToAll, projectId, idempotencyKey, fulfillmentStatus } = bulkActionSchema.parse(body);
 
     // For non-survey actions, pledgeIds is required
     // sync_tracking is campaign-wide: it asks the carriers which shipments
@@ -708,6 +712,46 @@ export async function POST(req: NextRequest) {
         });
 
         results.success = pledgeIds.length;
+        break;
+      }
+
+      case "set_fulfillment_status": {
+        if (!fulfillmentStatus) {
+          return NextResponse.json({ error: "fulfillmentStatus is required" }, { status: 400 });
+        }
+        const forward = fulfillmentStatus === "SHIPPED" || fulfillmentStatus === "DELIVERED";
+        const updated = await db.pledge.updateMany({
+          where: { id: { in: pledgeIds }, projectId, deletedAt: null },
+          data: {
+            fulfillmentStatus,
+            // Going back to not started / in progress clears the ship date so
+            // the order reads as unshipped everywhere; tracking is kept in
+            // case it ships again. Not started also forgets the provider
+            // order so it can be pushed afresh.
+            ...(forward ? {} : { shippedAt: null }),
+            ...(fulfillmentStatus === "NOT_STARTED" ? { externalOrderId: null } : {}),
+          },
+        });
+        // Marking shipped by hand stamps the date only where it is missing.
+        if (forward) {
+          await db.pledge.updateMany({
+            where: { id: { in: pledgeIds }, projectId, shippedAt: null },
+            data: { shippedAt: new Date() },
+          });
+        }
+        const label = fulfillmentStatus.toLowerCase().replace("_", " ");
+        await db.fulfillmentActivity.create({
+          data: {
+            projectId,
+            type: "ORDER_STATUS_CHANGED",
+            title: `${updated.count} order${updated.count === 1 ? "" : "s"} set to ${label}`,
+            description: `Fulfillment status changed by hand to ${fulfillmentStatus}`,
+            affectedCount: updated.count,
+            pledgeId: pledgeIds.length === 1 ? pledgeIds[0] : null,
+            metadata: { fulfillmentStatus, pledgeIds, actorId: session.user.id },
+          },
+        });
+        results.success = updated.count;
         break;
       }
 
