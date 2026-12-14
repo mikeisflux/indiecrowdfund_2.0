@@ -1,18 +1,26 @@
 # Backer guide
 
-`How-to-Claim-Your-Digital-Copy-on-IndieCrowdfund.docx` is a Word document
-creators can send to backers from other platforms (Kickstarter, Indiegogo,
-direct sales) who need to claim a digital file on IndieCrowdfund with an
-access code. It works for any book: the code box on page 1 is a blank line,
-so type the code into the document before sending it, or state it in the
-message that carries the file.
+`Puppet-2-How-to-Claim-Your-Digital-Copy.docx` is the Word document sent to
+Puppet #2 Kickstarter backers. It walks them through creating an
+IndieCrowdfund account, verifying email, signing in, opening the Digital
+Library tab, redeeming a code together with their Kickstarter backer number,
+reading in the browser and downloading from the Downloads tab, with a
+troubleshooting table and FAQ.
 
-It covers creating an account, verifying email, signing in, opening the
-Digital Library tab, redeeming the code (desktop and phone), reading in the
-browser, downloading from the Downloads tab, a troubleshooting table and a FAQ.
+Page 1 carries the code table (one code per Kickstarter digital item):
 
-The creator creates the code in IndieKit → Digital Delivery → Access codes
-(or the "Create code" button on an uploaded file).
+| Kickstarter item | Code | Unlocks |
+| --- | --- | --- |
+| Digital PDF | `PUPPET2-PDF` | Puppet #2 Digital PDF |
+| Digital Deluxe PDF | `PUPPET2-DELUXE` | Puppet #2 Digital Deluxe PDF |
+| Digital Art Print Gallery PDF | `PUPPET2-GALLERY` | P2-DAG.pdf |
+| Digital Puppet #1 Catch up | `PUPPET1-PDF` | Puppet #1 Digital |
+| Digital Deluxe P1-DD Puppet #1 Catch up | `PUPPET1-DELUXE` | Puppet #1 Digital Deluxe |
+| Digital Art Print Gallery Puppet #1 | `PUPPET1-GALLERY` | Puppet #1 Digital Art Print Gallery |
+
+Each code requires a backer number from the imported Kickstarter backer
+report (IndieKit → Digital Delivery → Kickstarter Backer Report) and only
+redeems for backers whose pledge includes the matching item.
 
 Screenshots are rendered mockups built from the site's design tokens, not
 live captures. To update one after a UI change, replace the image in Word.
