@@ -1,9 +1,9 @@
--- Puppet #2: one access code per Kickstarter digital item.
--- Run AFTER deploying (the requireBackerNumber / qualifyingItems columns come
--- from prisma/migrations/add_external_backer_records.sql) and AFTER importing
--- the Kickstarter backer report in IndieKit → Digital Delivery.
---
---   psql -h localhost -U indieuser -d indiecrowdfund -f docs/guides/puppet-2-access-codes.sql
+-- Data seed: Puppet #2, one access code per Kickstarter digital item.
+-- Applied once by build-and-swap.sh. Sorts after add_external_backer_records.sql,
+-- which adds the requireBackerNumber / qualifyingItems columns this needs.
+-- The codes work as soon as the Kickstarter backer report is imported in
+-- IndieKit → Digital Delivery; until then redemption says the backer number
+-- is not on the list.
 --
 -- Qualifying items are matched case-insensitively ignoring punctuation against
 -- the backer's SKUs, add-on names and reward title, so "P2-DD", "P2DD" and
@@ -43,6 +43,3 @@ VALUES
    ARRAY['P1DAG','Digital Art Print Gallery Puppet #1'],
    (SELECT "creatorId" FROM "Project" WHERE id = 'cmj4zo83b01616vbqc0cu9b0u'), now(), now())
 ON CONFLICT ("code") DO NOTHING;
-
-SELECT code, name, "requireBackerNumber", "qualifyingItems" FROM "DigitalAccessCode"
-WHERE "projectId" = 'cmj4zo83b01616vbqc0cu9b0u' ORDER BY code;

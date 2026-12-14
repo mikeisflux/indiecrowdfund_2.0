@@ -20,7 +20,8 @@ Page 1 carries the code table (one code per Kickstarter digital item):
 
 Each code requires a backer number from the imported Kickstarter backer
 report (IndieKit → Digital Delivery → Kickstarter Backer Report) and only
-redeems for backers whose pledge includes the matching item.
+redeems for backers whose pledge includes the matching item. The codes are
+created by `prisma/migrations/seed_puppet2_access_codes.sql` on deploy.
 
 Screenshots are rendered mockups built from the site's design tokens, not
 live captures. To update one after a UI change, replace the image in Word.
