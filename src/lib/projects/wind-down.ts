@@ -10,20 +10,11 @@ import { createNotification } from "@/lib/notifications/core";
 
 const log = logger.child({ module: "project-wind-down" });
 
-/**
- * Minimum share of the goal a campaign must reach to be paid out. Below
- * this, every pledge is refunded whether the campaign was All-or-Nothing
- * or Keep-It-All: the fixed costs of processing, paying out and
- * supporting fulfilment exceed what such a campaign raises. Stated in the
- * Terms of Service (section 6).
- */
-export const MIN_FUNDING_RATIO = 0.6;
+import { MIN_FUNDING_RATIO, meetsMinimumFunding } from "@/lib/projects/minimum-funding";
 
-export function meetsMinimumFunding(currentAmount: unknown, goalAmount: unknown): boolean {
-  const goal = Number(goalAmount);
-  if (!goal || goal <= 0) return true;
-  return Number(currentAmount) >= goal * MIN_FUNDING_RATIO;
-}
+// The rule itself lives in minimum-funding.ts (client-safe); re-exported so
+// existing server callers keep importing it from here.
+export { MIN_FUNDING_RATIO, meetsMinimumFunding };
 
 export type WindDownCause = "under-minimum" | "not-funded" | "admin";
 

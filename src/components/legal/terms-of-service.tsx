@@ -151,7 +151,7 @@ export function TermsOfServiceContent() {
           <li><strong>All or Nothing:</strong> Funds are only collected if the campaign reaches its stated funding goal by the deadline. If the goal is not reached, no money changes hands and backers are not charged.</li>
           <li><strong>Keep It All:</strong> The creator keeps all pledges regardless of whether the funding goal is reached, subject to the minimum funding level below. Backers are charged immediately at the time of their pledge.</li>
         </ul>
-        <p className="mb-4">
+        <p className="mb-4 scroll-mt-24" id="minimum-funding">
           <strong>Minimum funding level.</strong> Regardless of campaign type, a campaign that ends having raised less
           than <strong>sixty percent (60%)</strong> of its stated funding goal is treated as not funded. Every backer
           of such a campaign is refunded in full (or has their uncharged pledge released) and no funds are disbursed

@@ -24,6 +24,7 @@ import { Switch } from "@/components/ui/switch";
 import { slugify } from "@/lib/utils";
 import { toast } from "sonner";
 import { PROJECT_COVER_SPEC } from "@/lib/image-specs";
+import { MIN_FUNDING_PERCENT, minimumFundingAmount } from "@/lib/projects/minimum-funding";
 
 // A type="date" input needs "YYYY-MM-DD" or "". Clearing the field
 // yields new Date("") (Invalid Date); calling .toISOString() on that
@@ -663,8 +664,18 @@ export function BasicsStep() {
           />
         </div>
         <p className="text-xs text-muted-foreground">
-          Set a realistic goal that covers your costs
+          Set a realistic goal that covers your costs.
         </p>
+        <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+          <strong>Minimum to be paid out: {MIN_FUNDING_PERCENT} of this goal</strong>
+          {(basics.goalAmount ?? 0) > 0 && <> (${minimumFundingAmount(basics.goalAmount).toLocaleString()})</>}
+          . This applies to All or Nothing and Keep It All alike. A campaign that ends below it is treated as not
+          funded: every backer is refunded, nothing is paid out and no fees are taken.{" "}
+          <NextLink href="/terms#minimum-funding" target="_blank" className="underline">
+            Terms of Service, section 6
+          </NextLink>
+          .
+        </div>
       </div>
 
       {/* Campaign Duration */}

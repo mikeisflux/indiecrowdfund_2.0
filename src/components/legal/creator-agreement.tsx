@@ -1,3 +1,5 @@
+import Link from "next/link";
+import { MIN_FUNDING_PERCENT } from "@/lib/projects/minimum-funding";
  
 
 export function CreatorAgreementContent() {
@@ -45,6 +47,15 @@ export function CreatorAgreementContent() {
             Misuse of funds can result in account suspension or legal referral.
           </p>
         </div>
+        <p className="mb-2 font-semibold" id="minimum-funding">Minimum funding level</p>
+        <p className="mb-4">
+          A campaign is paid out only if it ends having raised at least <strong>{MIN_FUNDING_PERCENT} of its stated
+          funding goal</strong>. This applies to All-or-Nothing and Keep-It-All campaigns alike. A campaign that ends
+          below that level is treated as not funded: every backer is refunded (or their uncharged pledge released),
+          nothing is disbursed to the creator, no fees are charged, and the creator is free to relaunch. Set your goal
+          at what the project actually needs, not a number you hope to beat. See the{" "}
+          <Link href="/terms#minimum-funding" className="text-emerald-600 hover:underline">Terms of Service, section 6</Link>.
+        </p>
 
         <h3 className="text-xl font-semibold mt-8 mb-4">4. Communication</h3>
         <p className="mb-4">Creators must maintain active communication by:</p>
