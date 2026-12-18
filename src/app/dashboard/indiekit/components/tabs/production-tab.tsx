@@ -219,8 +219,8 @@ export function ProductionTab({ projectId }: { projectId: string }) {
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-        <Stat label="Still to produce" value={summary.unitsToProduce} hint="needed minus shipped and pushed" tone={summary.unitsToProduce ? "amber" : "green"} />
-        <Stat label="Units shipped" value={summary.unitsShipped} hint={summary.unitsPushed ? `+ ${summary.unitsPushed} pushed to fulfillment` : "manual tracking or carrier sync"} tone="green" />
+        <Stat label="Still to produce" value={summary.unitsToProduce} hint="needed minus orders marked complete" tone={summary.unitsToProduce ? "amber" : "green"} />
+        <Stat label="Units shipped" value={summary.unitsShipped} hint={summary.unitsPushed ? `orders marked complete · ${summary.unitsPushed} more pushed, not complete` : "orders marked complete"} tone="green" />
         <Stat label="Units confirmed" value={summary.unitsConfirmed} hint="from finished surveys" tone="green" />
         <Stat label="Units pending" value={summary.unitsPending} hint={`${summary.surveysPending} survey${summary.surveysPending === 1 ? "" : "s"} outstanding`} tone="amber" />
         <Stat label="Upgrades unassigned" value={summary.unresolvedBackers} hint={`of ${summary.upgradeBackers} backers with upgrades`} tone={summary.unresolvedBackers ? "red" : "green"} />
@@ -261,7 +261,7 @@ export function ProductionTab({ projectId }: { projectId: string }) {
             Production counts
           </CardTitle>
           <CardDescription>
-            Needed is everything owed. Shipped comes off it as orders go out, whether you typed in tracking or a carrier synced it back (a &ldquo;+n&rdquo; is orders pushed to a fulfillment service and not shipped yet; they come off too). To produce = needed − shipped − pushed.
+            Needed is everything owed. Shipped is units on orders marked complete (shipped or delivered), whether you set that by hand, typed in tracking, or a carrier synced it back. Pushed is units on orders sent to a fulfillment service that are not marked complete yet; they do not come off. To produce = needed − shipped.
             Confirmed = survey done or order locked; pending = still waiting on a survey, so a pending base item may still turn into an upgraded one.
           </CardDescription>
         </CardHeader>
@@ -281,6 +281,7 @@ export function ProductionTab({ projectId }: { projectId: string }) {
                     <TableHead className="text-right">Pending</TableHead>
                     <TableHead className="text-right">Locked</TableHead>
                     <TableHead className="text-right">Shipped</TableHead>
+                    <TableHead className="text-right">Pushed</TableHead>
                     <TableHead className="text-right">To produce</TableHead>
                     <TableHead className="text-right">Backers</TableHead>
                   </TableRow>
@@ -315,9 +316,9 @@ export function ProductionTab({ projectId }: { projectId: string }) {
                       <TableCell className="text-right font-medium">{l.confirmed}</TableCell>
                       <TableCell className="text-right text-muted-foreground">{l.pending}</TableCell>
                       <TableCell className="text-right text-amber-600">{l.locked}</TableCell>
-                      <TableCell className="text-right text-muted-foreground" title={l.pushed ? `${l.pushed} more pushed to a fulfillment service, not yet shipped` : undefined}>
-                        {l.shipped}
-                        {l.pushed > 0 && <span className="text-xs"> +{l.pushed}</span>}
+                      <TableCell className="text-right text-muted-foreground" title="Units on orders marked complete">{l.shipped}</TableCell>
+                      <TableCell className="text-right text-muted-foreground" title="Pushed to a fulfillment service, not marked complete yet; still counted in To produce">
+                        {l.pushed > 0 ? l.pushed : <span className="text-muted-foreground/50">0</span>}
                       </TableCell>
                       <TableCell className={`text-right font-bold ${l.toProduce > 0 ? "text-purple-600" : "text-emerald-600"}`}>{l.toProduce}</TableCell>
                       <TableCell className="text-right text-muted-foreground">{l.backers}</TableCell>

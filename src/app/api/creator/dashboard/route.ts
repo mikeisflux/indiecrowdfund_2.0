@@ -577,7 +577,8 @@ export async function GET(req: NextRequest) {
     // each reward's item breakdown, upgrade add-ons applied to the item each
     // backer chose ("SW3-22" + foil → "SW3-22-F", which is its own
     // ProjectItem with its own stock toggle), tier and add-on copies of one
-    // SKU merged, and shipped / pushed units subtracted from "to produce".
+    // SKU merged, and only completed (shipped/delivered) units subtracted
+    // from "to produce"; pushed-but-open orders still count as owed.
     const { ctx: skuContext } = await ensureUpgradeVariantItems(selectedProjectId);
     const productionLines = computeProductionCounts(
       fulfillmentData.map((p) => ({ ...p, surveyComplete: true })),

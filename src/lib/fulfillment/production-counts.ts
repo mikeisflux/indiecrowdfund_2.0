@@ -291,15 +291,19 @@ export interface ProductionLine {
   confirmed: number;
   /** Units from pledges still waiting on a survey; the base item could still be upgraded. */
   pending: number;
-  /** Units on pledges already shipped or delivered. */
+  /** Units on orders marked complete (SHIPPED or DELIVERED). */
   shipped: number;
-  /** Units on pledges pushed to a fulfillment service (Shopify, ShipStation…) and not yet shipped. */
+  /**
+   * Units on pledges pushed to a fulfillment service (Shopify, ShipStation…)
+   * and not yet marked complete. Informational only: a push is a request to
+   * ship, not proof the item exists, so it never reduces `toProduce`.
+   */
   pushed: number;
   /** Units on order-locked pledges (final). */
   locked: number;
   /** Everything owed, shipped or not. */
   total: number;
-  /** total − shipped − pushed: what still has to be made. */
+  /** total − shipped: what still has to be made. Only a completed order counts. */
   toProduce: number;
   backers: number;
 }
@@ -316,9 +320,10 @@ export interface ProductionPledgeInput extends ModifierPledgeShape {
  * again as an add-on is one product to print, so lines with the same SKU
  * merge ("SW3-01" + "SW3-01 (Add-on)" → SW3-01); so do upgraded copies
  * from either source (→ SW3-01-F). Lines without a SKU stay per unit.
- * Shipped / pushed units come off "to produce" as orders go out, whether
- * tracking was typed in or synced back from a fulfillment service.
- * Sorted: base items, then upgrades, then unassigned.
+ * Shipped units come off "to produce" once the order is marked complete,
+ * whether tracking was typed in or synced back from a fulfillment service.
+ * Pushed-but-not-complete orders are counted separately and still need
+ * producing. Sorted: base items, then upgrades, then unassigned.
  */
 export function computeProductionCounts(pledges: ProductionPledgeInput[], ctx: SkuContext): ProductionLine[] {
   const byKey = new Map<string, ProductionLine & { backerIds: Set<string>; titleSet: Set<string>; itemIds: Set<string> }>();
@@ -386,7 +391,7 @@ export function computeProductionCounts(pledges: ProductionPledgeInput[], ctx: S
         label,
         titles,
         projectItemId: itemIds.size === 1 ? Array.from(itemIds)[0] : null,
-        toProduce: Math.max(0, line.total - line.shipped - line.pushed),
+        toProduce: Math.max(0, line.total - line.shipped),
         backers: backerIds.size,
       };
     })

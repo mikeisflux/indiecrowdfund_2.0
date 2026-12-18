@@ -180,7 +180,8 @@ export function ProductionOrderView({ productionOrderStats, projectId }: Product
     for (const item of productionOrderStats.items) {
       const sku = getDisplaySku(item);
       const inStock = getInStock(item) ? "Yes" : "No";
-      const toProduce = Math.max(0, item.count - item.shippedCount - (item.pushedCount ?? 0));
+      // Only orders marked complete come off; a push is not a shipment.
+      const toProduce = Math.max(0, item.count - item.shippedCount);
       lines.push(`${escapeCSV(item.name)},${escapeCSV(sku)},${item.count},${item.lockedCount ?? 0},${item.shippedCount},${item.pushedCount ?? 0},${toProduce},${inStock}`);
     }
 
@@ -319,7 +320,7 @@ export function ProductionOrderView({ productionOrderStats, projectId }: Product
                 Items to Produce
               </CardTitle>
               <p className="text-xs text-muted-foreground mt-1">
-                One row per SKU, upgrades applied. Shipped (and &ldquo;+n&rdquo; pushed to a fulfillment service) come off To Produce as orders go out.
+                One row per SKU, upgrades applied. Shipped is orders marked complete and comes off To Produce. Pushed is orders sent to a fulfillment service but not marked complete yet; they still need producing.
               </p>
             </div>
             <Button
@@ -337,14 +338,15 @@ export function ProductionOrderView({ productionOrderStats, projectId }: Product
           {productionOrderStats.items.length > 0 ? (
             <div className="rounded-lg border border-border/50 overflow-hidden">
               <div className="overflow-x-auto">
-              <div className="min-w-[620px]">
+              <div className="min-w-[680px]">
               {/* Header */}
-              <div className="grid grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_56px_60px_64px_76px_80px] gap-2 bg-muted/30 px-3 py-2 text-xs font-medium text-muted-foreground">
+              <div className="grid grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_56px_60px_64px_60px_76px_80px] gap-2 bg-muted/30 px-3 py-2 text-xs font-medium text-muted-foreground">
                 <div>Item Name</div>
                 <div>SKU</div>
                 <div className="text-center">Needed</div>
                 <div className="text-center">Locked</div>
                 <div className="text-center">Shipped</div>
+                <div className="text-center">Pushed</div>
                 <div className="text-center">To Produce</div>
                 <div className="text-center">In Stock</div>
               </div>
@@ -356,17 +358,19 @@ export function ProductionOrderView({ productionOrderStats, projectId }: Product
                 const isSavingSku = item.projectItemId ? savingSkus[item.projectItemId] : false;
                 const isInStock = getInStock(item);
                 const isSavingStockItem = item.projectItemId ? savingStock[item.projectItemId] : false;
-                // Units still to make = needed − shipped − pushed to a
-                // fulfillment service (never negative). Shipped is set by
-                // manual tracking or a carrier sync; pushed by Shopify /
-                // ShipStation / Shippo / EasyPost / Stamps pushes.
+                // Units still to make = needed − orders marked complete
+                // (never negative). Shipped is set when the order is marked
+                // complete, by hand, by tracking entry or by a carrier sync.
+                // Pushed (Shopify / ShipStation / Shippo / EasyPost / Stamps)
+                // is a request to ship, not a shipment, so it stays in the
+                // count until the order is marked complete.
                 const pushed = item.pushedCount ?? 0;
-                const toProduce = Math.max(0, item.count - item.shippedCount - pushed);
+                const toProduce = Math.max(0, item.count - item.shippedCount);
 
                 return (
                   <div
                     key={item.projectItemId || index}
-                    className="grid grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_56px_60px_64px_76px_80px] gap-2 px-3 py-2 text-sm border-t border-border/50 items-center hover:bg-muted/10 transition-colors"
+                    className="grid grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_56px_60px_64px_60px_76px_80px] gap-2 px-3 py-2 text-sm border-t border-border/50 items-center hover:bg-muted/10 transition-colors"
                   >
                     <div className="font-medium truncate">
                       {item.name}
@@ -432,9 +436,11 @@ export function ProductionOrderView({ productionOrderStats, projectId }: Product
                     <div className="text-center">
                       <span className="font-semibold tabular-nums text-amber-500">{(item.lockedCount ?? 0).toLocaleString()}</span>
                     </div>
-                    <div className="text-center" title={pushed ? `${pushed} more pushed to a fulfillment service, not yet shipped` : undefined}>
+                    <div className="text-center" title="Orders marked complete">
                       <span className="text-muted-foreground tabular-nums">{item.shippedCount.toLocaleString()}</span>
-                      {pushed > 0 && <span className="text-xs text-muted-foreground"> +{pushed}</span>}
+                    </div>
+                    <div className="text-center" title="Pushed to a fulfillment service, not marked complete yet; still counted in To Produce">
+                      <span className={`tabular-nums ${pushed > 0 ? "text-sky-500" : "text-muted-foreground/40"}`}>{pushed.toLocaleString()}</span>
                     </div>
                     <div className="text-center">
                       <span className={`font-bold tabular-nums ${toProduce > 0 ? "text-purple-500" : "text-emerald-500"}`}>

@@ -198,7 +198,7 @@ describe("resolvePledgeLines / computeProductionCounts", () => {
     expect(defaultModifierSuffix("Upgrade")).toBeNull();
   });
 
-  it("merges tier and add-on copies of one SKU and subtracts shipped and pushed units", () => {
+  it("merges tier and add-on copies of one SKU; only completed orders come off to-produce", () => {
     const a = { id: "a", rewardId: "t24", addons: [{ addonId: "a24", quantity: 2 }], modifierAssignments: [], surveyComplete: true, fulfillmentStatus: "SHIPPED", orderLockStatus: "LOCKED" };
     const b = { id: "b", rewardId: "t24", addons: [{ addonId: "foil", quantity: 1 }], modifierAssignments: [{ rewardId: "t24", projectItemId: "i24", modifierAddonId: "foil", unitIndex: 0 }], surveyComplete: true, fulfillmentStatus: "IN_PROGRESS" };
     const c = { id: "c", rewardId: "t18", addons: [{ addonId: "a24", quantity: 1 }, { addonId: "foil", quantity: 1 }], modifierAssignments: [{ rewardId: "a24", projectItemId: "i24", modifierAddonId: "foil", unitIndex: 0 }], surveyComplete: false, fulfillmentStatus: "NOT_STARTED" };
@@ -207,7 +207,8 @@ describe("resolvePledgeLines / computeProductionCounts", () => {
     expect(base).toMatchObject({ total: 3, shipped: 3, pushed: 0, locked: 3, toProduce: 0, backers: 1, kind: "tier", projectItemId: "i24" });
     expect(base.titles.sort()).toEqual(["SW3-24"]);
     const foil = lines.find((l) => l.sku === "SW3-24-F")!;
-    expect(foil).toMatchObject({ total: 2, shipped: 0, pushed: 1, toProduce: 1, backers: 2, kind: "upgrade", label: "SW3-24 + Upgrade to foil", confirmed: 1, pending: 1 });
+    // b is pushed to a fulfillment service but not marked complete: still to produce.
+    expect(foil).toMatchObject({ total: 2, shipped: 0, pushed: 1, toProduce: 2, backers: 2, kind: "upgrade", label: "SW3-24 + Upgrade to foil", confirmed: 1, pending: 1 });
     expect(lines.filter((l) => l.sku === "SW3-24-F")).toHaveLength(1);
     expect(lines.find((l) => l.sku === "SW3-18")).toMatchObject({ total: 1, toProduce: 1 });
   });
