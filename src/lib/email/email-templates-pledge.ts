@@ -504,7 +504,7 @@ export async function sendSurveyCompletionEmail(
             </tr>
             `).join("")}
           </table>
-          <p style="margin: 10px 0 0 0; color: #999; font-size: 12px;">Spot something wrong? You can update your survey from your dashboard until the creator locks orders.</p>
+          <p style="margin: 10px 0 0 0; color: #999; font-size: 12px;">Spot something wrong? Open your survey from your dashboard (My Pledges &rarr; the pledge &rarr; Survey): you can update your shipping address and buy more add-ons until the creator locks orders. For other changes, message the creator.</p>
         </div>
         ` : ""}
 

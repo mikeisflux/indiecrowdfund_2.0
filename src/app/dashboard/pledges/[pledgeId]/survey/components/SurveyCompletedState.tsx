@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { ArrowLeft, CheckCircle, MapPin, Loader2 } from "lucide-react";
+import { ArrowLeft, CheckCircle, MapPin, Loader2, ShoppingBag } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,6 +17,8 @@ interface SurveyCompletedStateProps {
   data: SurveyData;
   pledgeId: string;
   onAddressSaved: () => void;
+  /** Present while the creator still sells add-ons and the order isn't locked. */
+  onAddAddons?: () => void;
 }
 
 /**
@@ -26,7 +28,7 @@ interface SurveyCompletedStateProps {
  * the order hasn't shipped, the backer can update their shipping address
  * here (PATCH on the respond route).
  */
-export function SurveyCompletedState({ data, pledgeId, onAddressSaved }: SurveyCompletedStateProps) {
+export function SurveyCompletedState({ data, pledgeId, onAddressSaved, onAddAddons }: SurveyCompletedStateProps) {
   const saved = (data.response.shippingAddress || {}) as Partial<ShippingAddressForm>;
   const [address, setAddress] = useState<ShippingAddressForm>({
     name: saved.name || "",
@@ -169,10 +171,31 @@ export function SurveyCompletedState({ data, pledgeId, onAddressSaved }: SurveyC
         </Card>
       )}
 
+      {onAddAddons && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <ShoppingBag className="h-4 w-4" />
+              Add more add-ons
+            </CardTitle>
+            <CardDescription>
+              Forgot something? You can still buy add-ons for this pledge and pay for them right here. They ship
+              with the rest of your order.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Button onClick={onAddAddons}>
+              <ShoppingBag className="h-4 w-4 mr-2" />
+              Choose add-ons
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardContent className="py-6 text-sm text-muted-foreground">
-          Need to change your reward selections or answers? Message the creator from the
-          campaign page — submitted surveys can only be edited on their side.
+          Need to change your reward tier or your answers? Message the creator from the
+          campaign page — those parts of a submitted survey can only be edited on their side.
         </CardContent>
       </Card>
     </div>

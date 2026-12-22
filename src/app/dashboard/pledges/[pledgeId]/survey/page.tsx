@@ -65,6 +65,14 @@ export default function BackerSurveyPage() {
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const creatingPaymentRef = useRef(false);
+  // Set once the server has accepted the final submit. Pressing the
+  // in-page Back on the payment step and then Submit again used to re-POST
+  // with submit:true, which the server rejects as "already submitted", so a
+  // backer who double-checked their answers could never reach the card form.
+  const submittedRef = useRef(false);
+  // A backer whose survey is already in can come back just to buy add-ons:
+  // only the add-ons step and the payment step run, nothing is re-submitted.
+  const [addingAddons, setAddingAddons] = useState(false);
 
   const fetchSurvey = useCallback(async () => {
     setIsLoading(true);
@@ -338,8 +346,12 @@ export default function BackerSurveyPage() {
       return;
     }
 
-    const saved = await saveProgress(true);
-    if (!saved) return;
+    const alreadySubmitted = submittedRef.current || !!data?.response.isComplete;
+    if (!alreadySubmitted) {
+      const saved = await saveProgress(true);
+      if (!saved) return;
+      submittedRef.current = true;
+    }
 
     if (hasNewAddons) {
       // Go to payment step - survey is saved, now we need to charge for addons
@@ -450,7 +462,7 @@ export default function BackerSurveyPage() {
       setIsProcessingPayment(false);
       creatingPaymentRef.current = false;
     }
-  }, [data, hasNewAddons, clientSecret, selectedAddons, pledgeId, addonsTotal, stripePromise]);
+  }, [data, hasNewAddons, clientSecret, selectedAddons, pledgeId, addonsTotal, stripePromise, router]);
 
   // Auto-create payment intent when entering payment step
   useEffect(() => {
@@ -516,6 +528,12 @@ export default function BackerSurveyPage() {
   const currentStepIndex = currentStep === "payment" ? steps.length : steps.indexOf(currentStep);
 
   const nextStep = () => {
+    if (addingAddons) {
+      // Add-ons only: straight to payment, or back out if nothing was picked.
+      if (hasNewAddons) setCurrentStep("payment");
+      else setAddingAddons(false);
+      return;
+    }
     const nextIndex = currentStepIndex + 1;
     if (nextIndex < steps.length) {
       setCurrentStep(steps[nextIndex]);
@@ -525,17 +543,36 @@ export default function BackerSurveyPage() {
 
   const prevStep = () => {
     if (currentStep === "payment") {
-      // Go back to review from payment
-      setCurrentStep("review");
+      // Go back from payment; the intent is recreated on the way forward.
+      setCurrentStep(addingAddons ? "addons" : "review");
       setClientSecret(null);
       setPaymentError(null);
       creatingPaymentRef.current = false;
+      return;
+    }
+    if (addingAddons) {
+      setAddingAddons(false);
       return;
     }
     const prevIndex = currentStepIndex - 1;
     if (prevIndex >= 0) {
       setCurrentStep(steps[prevIndex]);
     }
+  };
+
+  // Add-ons can still be bought after submitting, until the creator locks
+  // the order. Nothing else about a submitted survey changes here.
+  const canAddAddons =
+    !!data &&
+    data.survey.status !== "LOCKED" &&
+    !data.response.addressLocked &&
+    !!data.availableAddons?.some((a) => !a.alreadyPurchased);
+
+  const startAddingAddons = () => {
+    setSelectedAddons({});
+    setError(null);
+    setAddingAddons(true);
+    setCurrentStep("addons");
   };
 
   if (isLoading) {
@@ -581,9 +618,14 @@ export default function BackerSurveyPage() {
   // editing where the creator allows it. The full flow used to re-render
   // here and the final Submit bounced off the server's already-submitted
   // error.
-  if (data.response.isComplete) {
+  if (data.response.isComplete && !addingAddons) {
     return (
-      <SurveyCompletedState data={data} pledgeId={pledgeId} onAddressSaved={fetchSurvey} />
+      <SurveyCompletedState
+        data={data}
+        pledgeId={pledgeId}
+        onAddressSaved={fetchSurvey}
+        onAddAddons={canAddAddons ? startAddingAddons : undefined}
+      />
     );
   }
 
@@ -605,9 +647,9 @@ export default function BackerSurveyPage() {
       )}
       <SurveyHeader
         data={data}
-        steps={steps}
+        steps={addingAddons ? ["addons"] : steps}
         currentStep={currentStep}
-        currentStepIndex={currentStepIndex}
+        currentStepIndex={addingAddons ? (currentStep === "payment" ? 1 : 0) : currentStepIndex}
       />
 
       {/* Error Message */}
