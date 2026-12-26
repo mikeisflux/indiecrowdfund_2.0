@@ -84,12 +84,23 @@ export async function POST(
       validationErrors.push("At least one reward tier is required");
     }
 
-    // Check rewards have required fields (title and price required, description optional)
+    // Check rewards have required fields (title and price required, description
+    // optional). Stretch goals are unlocked, not bought, so they are saved
+    // with amount 0 on purpose (rewards-step sets it, the rewards route
+    // allows it) and must not trip the price check: a creator with stretch
+    // goals could never submit, and the message blamed their reward tiers.
     const invalidRewards = project.rewards.filter(
-      (r: { title: string | null; description: string | null; amount: unknown }) => !r.title || Number(r.amount) <= 0
+      (r: { title: string | null; type: string; amount: unknown }) =>
+        r.type !== "STRETCH_GOAL" && (!r.title?.trim() || Number(r.amount) <= 0)
     );
     if (invalidRewards.length > 0) {
-      validationErrors.push("All reward tiers must have a title and price");
+      const names = invalidRewards
+        .map((r: { title: string | null; type: string }) => (r.title?.trim() ? `"${r.title.trim()}"` : `an untitled ${r.type === "ADDON" ? "add-on" : "reward tier"}`))
+        .slice(0, 5)
+        .join(", ");
+      validationErrors.push(
+        `Every reward tier and add-on needs a title and a price above $0. Check: ${names}${invalidRewards.length > 5 ? ` and ${invalidRewards.length - 5} more` : ""}`
+      );
     }
 
     if (!project.contactEmail) {
