@@ -42,6 +42,7 @@ interface PledgeForProcessing {
     id: string;
     title: string;
     amount: unknown;
+    shippingType?: string | null;
   } | null;
   addons: {
     addon: {
@@ -49,6 +50,7 @@ interface PledgeForProcessing {
       title: string;
       amount: unknown;
       isModifier?: boolean;
+      shippingType?: string | null;
     };
     quantity: number;
     amount: unknown;
@@ -274,6 +276,11 @@ export function processBackers(
       needsMigrationPayment,
       surveyCompleted: surveyIsComplete,
       surveyLate,
+      // No physical tier and no physical add-on: nothing to post, so no
+      // address is needed and the creator may close the survey for them.
+      digitalOnly:
+        (!pledge.reward || pledge.reward.shippingType === "NO_SHIPPING") &&
+        pledge.addons.every((a: any) => a.addon.shippingType === "NO_SHIPPING"),
       addressComplete,
       pledgeDate: pledge.createdAt.toISOString(),
       tracking: trackingForBacker(pledge),

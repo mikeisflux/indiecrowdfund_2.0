@@ -89,6 +89,9 @@ interface BackersTabProps {
   onSearchChange: (query: string) => void;
   statusFilter: string;
   onStatusFilterChange: (status: string) => void;
+  /** Controlled by the page when given, so other screens can deep-link to "pending". */
+  surveyFilter?: string;
+  onSurveyFilterChange?: (value: string) => void;
   selectedBackers: string[];
   onToggleBackerSelection: (backerId: string) => void;
   onSelectAllBackers: () => void;
@@ -109,6 +112,8 @@ export function BackersTab({
   onSearchChange,
   statusFilter,
   onStatusFilterChange,
+  surveyFilter: surveyFilterProp,
+  onSurveyFilterChange,
   selectedBackers,
   onToggleBackerSelection,
   onSelectAllBackers,
@@ -137,7 +142,9 @@ export function BackersTab({
   const [pledgeAmountMax, setPledgeAmountMax] = useState<string>("");
   const [pledgeDateFrom, setPledgeDateFrom] = useState<string>("");
   const [pledgeDateTo, setPledgeDateTo] = useState<string>("");
-  const [surveyFilter, setSurveyFilter] = useState<string>("all");
+  const [localSurveyFilter, setLocalSurveyFilter] = useState<string>("all");
+  const surveyFilter = surveyFilterProp ?? localSurveyFilter;
+  const setSurveyFilter = onSurveyFilterChange ?? setLocalSurveyFilter;
 
   // Fetch SKU mappings when projectId changes
   useEffect(() => {
@@ -335,7 +342,10 @@ export function BackersTab({
       // Survey filter
       let matchesSurvey = true;
       if (surveyFilter !== "all") {
-        matchesSurvey = surveyFilter === "completed" ? backer.surveyCompleted : !backer.surveyCompleted;
+        if (surveyFilter === "completed") matchesSurvey = backer.surveyCompleted;
+        else if (surveyFilter === "pending_digital") matchesSurvey = !backer.surveyCompleted && !!backer.digitalOnly;
+        else if (surveyFilter === "pending_physical") matchesSurvey = !backer.surveyCompleted && !backer.digitalOnly;
+        else matchesSurvey = !backer.surveyCompleted;
       }
 
       return matchesSearch && matchesStatus && matchesReward && matchesAddon &&
@@ -359,6 +369,18 @@ export function BackersTab({
       return;
     }
     await performBulkAction("send_survey_reminder", "Sent survey reminders to {count} backers");
+  };
+
+  // Close the survey for selected backers whose order has nothing to ship.
+  // The server skips anyone with a physical item; those need an address.
+  const handleCompleteDigitalSurveys = async () => {
+    const eligible = selectedBackerData.filter(b => !b.surveyCompleted && b.digitalOnly).length;
+    if (eligible === 0) {
+      toast.info("None of the selected backers is a digital-only order with a pending survey. For orders that ship, open the backer and use \"Fill out for them\".");
+      return;
+    }
+    if (!confirm(`Mark the survey complete for ${eligible} digital-only backer${eligible === 1 ? "" : "s"}? They have nothing to ship, so no address is needed. They will stop getting survey reminders.`)) return;
+    await performBulkAction("complete_digital_surveys", "Completed the survey for {count} digital-only backers");
   };
 
   // Handle bulk lock orders
@@ -547,6 +569,10 @@ export function BackersTab({
                   <DropdownMenuItem onClick={handleSendSurveyReminder}>
                     <Mail className="h-4 w-4 mr-2" />
                     Send Survey Reminder
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={handleCompleteDigitalSurveys} disabled={isProcessing}>
+                    <Check className="h-4 w-4 mr-2" />
+                    Complete Survey (digital only)
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={handleLockOrders}>
@@ -891,13 +917,15 @@ export function BackersTab({
 
         {/* Survey Filter */}
         <Select value={surveyFilter} onValueChange={setSurveyFilter}>
-          <SelectTrigger className={`w-[130px] h-9 ${surveyFilter !== "all" ? "border-teal-500 bg-teal-50" : ""}`}>
+          <SelectTrigger className={`w-[190px] h-9 ${surveyFilter !== "all" ? "border-teal-500 bg-teal-50" : ""}`}>
             <SelectValue placeholder="Survey" />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All surveys</SelectItem>
-            <SelectItem value="completed">Completed</SelectItem>
-            <SelectItem value="pending">Pending</SelectItem>
+            <SelectItem value="completed">Survey completed</SelectItem>
+            <SelectItem value="pending">Survey pending</SelectItem>
+            <SelectItem value="pending_digital">Pending · digital only</SelectItem>
+            <SelectItem value="pending_physical">Pending · needs shipping</SelectItem>
           </SelectContent>
         </Select>
 
@@ -1024,9 +1052,13 @@ export function BackersTab({
                         {backer.surveyLate ? "Complete (late)" : "Complete"}
                       </Badge>
                     ) : (
-                      <Badge variant="outline" className="text-amber-600 border-amber-200">
+                      <Badge
+                        variant="outline"
+                        className="text-amber-600 border-amber-200"
+                        title={backer.digitalOnly ? "Digital-only order: nothing to ship, so you can complete this survey for them from Bulk Actions" : undefined}
+                      >
                         <Clock className="h-3 w-3 mr-1" />
-                        Pending
+                        {backer.digitalOnly ? "Pending · digital" : "Pending"}
                       </Badge>
                     )}
                   </TableCell>

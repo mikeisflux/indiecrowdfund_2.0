@@ -24,6 +24,10 @@ export interface FulfillmentStats {
   fulfilledBackers: number;
   surveysCompleted: number;
   surveysPending: number;
+  /** Pending surveys on orders with nothing to ship. */
+  digitalOnlySurveysPending?: number;
+  /** Checkouts that never completed; these people are not backers. */
+  failedCharges?: FailedCharge[];
   totalRaised: number;
   addOnPurchases: number;
   postSurveyAddonRevenue: number;
@@ -51,6 +55,18 @@ export interface FulfillmentStats {
   postCampaignTotalRaised?: number;
   postCampaignAddonSales?: number;
   postCampaignPerProject?: { projectId: string; projectTitle: string; amount: number }[];
+}
+
+export interface FailedCharge {
+  id: string;
+  name: string;
+  email: string;
+  amount: number;
+  reward: string;
+  attemptedAt: string;
+  reason: string;
+  /** This person has a successful pledge on the campaign as well. */
+  backedSince: boolean;
 }
 
 export interface WorkflowStep {
@@ -84,6 +100,8 @@ export interface Backer {
   // back to false the moment DC's payment.succeeded webhook fires.
   needsMigrationPayment?: boolean;
   surveyCompleted: boolean;
+  /** Nothing on the order ships (digital tier, digital add-ons only). */
+  digitalOnly?: boolean;
   /** Submitted after the creator locked orders (auto-locked on submit). */
   surveyLate?: boolean;
   addressComplete: boolean;

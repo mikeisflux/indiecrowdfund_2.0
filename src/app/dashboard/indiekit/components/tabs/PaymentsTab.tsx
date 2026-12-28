@@ -1,10 +1,12 @@
 "use client";
 
+import { useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { CreditCard, DollarSign, AlertCircle, CheckCircle, XCircle, Users } from "lucide-react";
 
 import type { FulfillmentStats } from "../../types";
+import { FailedChargesDialog } from "../dialogs/failed-charges-dialog";
 
 interface PaymentsTabProps {
   stats: FulfillmentStats | null;
@@ -21,6 +23,8 @@ interface PaymentsTabProps {
  */
 export function PaymentsTab({ stats }: PaymentsTabProps) {
   const chargeStats = stats?.chargeStats;
+  const failedCharges = stats?.failedCharges || [];
+  const [showFailedCharges, setShowFailedCharges] = useState(false);
 
   return (
     <div className="space-y-6">
@@ -31,7 +35,7 @@ export function PaymentsTab({ stats }: PaymentsTabProps) {
             Payment Status
           </CardTitle>
           <CardDescription>
-            Track additional charges for add-ons and extras purchased through the survey — backers pay outstanding balances from their survey's payment step.
+            Track additional charges for add-ons and extras purchased through the survey — backers pay outstanding balances from their survey&apos;s payment step.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
@@ -44,13 +48,20 @@ export function PaymentsTab({ stats }: PaymentsTabProps) {
               <p className="text-2xl font-bold">{chargeStats?.notCharged || 0}</p>
               <p className="text-xs text-muted-foreground">Not Charged</p>
             </div>
-            <div className="rounded-lg border border-red-200 dark:border-red-800 p-4 text-center bg-red-50/50 dark:bg-red-950/20">
+            <button
+              type="button"
+              onClick={() => setShowFailedCharges(true)}
+              disabled={failedCharges.length === 0}
+              className="rounded-lg border border-red-200 dark:border-red-800 p-4 text-center bg-red-50/50 dark:bg-red-950/20 transition-colors enabled:hover:bg-red-100/60 enabled:cursor-pointer"
+              title={failedCharges.length > 0 ? "See who these were" : undefined}
+            >
               <div className="flex items-center justify-center gap-1 mb-2">
                 <XCircle className="h-4 w-4 text-red-500" />
               </div>
               <p className="text-2xl font-bold text-red-600">{chargeStats?.errored || 0}</p>
-              <p className="text-xs text-muted-foreground">Errored</p>
-            </div>
+              <p className="text-xs text-muted-foreground">Failed checkouts</p>
+              {failedCharges.length > 0 && <p className="text-xs text-teal-600 mt-1 underline">See who</p>}
+            </button>
             <div className="rounded-lg border border-green-200 dark:border-green-800 p-4 text-center bg-green-50/50 dark:bg-green-950/20">
               <div className="flex items-center justify-center gap-1 mb-2">
                 <CheckCircle className="h-4 w-4 text-green-500" />
@@ -104,6 +115,7 @@ export function PaymentsTab({ stats }: PaymentsTabProps) {
           )}
         </CardContent>
       </Card>
+      <FailedChargesDialog open={showFailedCharges} onOpenChange={setShowFailedCharges} failedCharges={failedCharges} />
     </div>
   );
 }

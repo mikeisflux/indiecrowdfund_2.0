@@ -28,6 +28,8 @@ interface WorkflowProgressProps {
   workflowActionLoading: string | null;
   onWorkflowAction: (stepId: string) => void;
   onNavigateToTab: (tab: string) => void;
+  /** Open the Backers list filtered to pending surveys. */
+  onViewPendingSurveys?: () => void;
   onGiveFeedback?: () => void;
 }
 
@@ -38,6 +40,7 @@ export function WorkflowProgress({
   workflowActionLoading,
   onWorkflowAction,
   onNavigateToTab,
+  onViewPendingSurveys,
   onGiveFeedback,
 }: WorkflowProgressProps) {
   const fulfillmentPercent = stats ? (stats.fulfilledBackers / stats.totalBackers) * 100 : 0;
@@ -132,6 +135,20 @@ export function WorkflowProgress({
                     <ChevronRight className="h-4 w-4 text-teal-600" />
                   )}
                 </button>
+                {step.id === "surveys" && actionCount > 0 && onViewPendingSurveys && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    title="Open the Backers list filtered to surveys that are still outstanding"
+                    className="w-full text-xs h-7 border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300 hover:bg-teal-50 dark:hover:bg-teal-950"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onViewPendingSurveys();
+                    }}
+                  >
+                    See the {actionCount} still pending
+                  </Button>
+                )}
                 {hasAction && step.status !== "locked" && step.status !== "completed" && actionCount > 0 && (
                   <Button
                     size="sm"

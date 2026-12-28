@@ -235,6 +235,7 @@ export async function GET(req: NextRequest) {
               id: true,
               title: true,
               amount: true,
+              shippingType: true,
             },
           },
           addons: {
@@ -245,6 +246,7 @@ export async function GET(req: NextRequest) {
                   title: true,
                   amount: true,
                   isModifier: true,
+                  shippingType: true,
                 },
               },
             },
@@ -422,11 +424,46 @@ export async function GET(req: NextRequest) {
     // Compute stats. FAILED pledges are excluded from the fetched list
     // (they aren't backers), so their count comes in separately for the
     // Charge Details "errored" tile.
-    const failedChargesCount = shouldInclude("stats")
-      ? await db.pledge.count({
+    // The rows themselves go to the dashboard too: a bare "6 errored" told
+    // the creator nothing about who to follow up with.
+    const failedPledges = shouldInclude("stats")
+      ? await db.pledge.findMany({
           where: { projectId: selectedProjectId, deletedAt: null, status: "FAILED" },
+          orderBy: { createdAt: "desc" },
+          take: 500,
+          select: {
+            id: true,
+            amount: true,
+            createdAt: true,
+            lastFailureReason: true,
+            userId: true,
+            user: { select: { name: true, email: true } },
+            reward: { select: { title: true } },
+          },
         })
-      : 0;
+      : [];
+    const failedChargesCount = failedPledges.length;
+    // Someone whose first checkout failed often comes back and succeeds;
+    // flag those so the creator doesn't chase a backer they already have.
+    const backedUserIds = new Set(
+      (pledges as { userId?: string | null; status?: string }[])
+        .filter((p) => p.status === "COMPLETED" || p.status === "PENDING")
+        .map((p) => p.userId)
+        .filter(Boolean) as string[]
+    );
+    const failedCharges = failedPledges.map((p: {
+      id: string; amount: unknown; createdAt: Date; lastFailureReason: string | null; userId: string | null;
+      user: { name: string | null; email: string | null } | null; reward: { title: string } | null;
+    }) => ({
+      id: p.id,
+      name: p.user?.name || "Unknown",
+      email: p.user?.email || "",
+      amount: Number(p.amount),
+      reward: p.reward?.title || "No reward",
+      attemptedAt: p.createdAt.toISOString(),
+      reason: p.lastFailureReason || "Payment did not complete",
+      backedSince: !!p.userId && backedUserIds.has(p.userId),
+    }));
     const { stats, chargeStats: statsChargeStats, totalBackers, surveysCompleted } = computeStats({
       pledges,
       surveyResponses,
@@ -435,6 +472,7 @@ export async function GET(req: NextRequest) {
       postCampaignTotal,
       postCampaignPerProject,
       failedChargesCount,
+      failedCharges,
     });
 
     // Process backers for display

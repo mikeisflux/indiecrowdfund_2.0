@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 import type { Backer, FulfillmentStats } from "../../types";
 import { STATUS_LABELS } from "../../types";
+import { FailedChargesDialog } from "../dialogs/failed-charges-dialog";
 
 interface TimelineEntry {
   id: string;
@@ -40,10 +41,39 @@ interface OverviewTabProps {
   timeline?: TimelineEntry[];
   projectId?: string;
   onSwitchTab?: (tab: string) => void;
+  /** Open the Backers list filtered to pending surveys (optionally digital-only). */
+  onViewPendingSurveys?: (digitalOnly?: boolean) => void;
+  onRefresh?: () => void;
 }
 
-export function OverviewTab({ stats, backers, timeline = [], projectId, onSwitchTab }: OverviewTabProps) {
+export function OverviewTab({ stats, backers, timeline = [], projectId, onSwitchTab, onViewPendingSurveys, onRefresh }: OverviewTabProps) {
   const [isSendingReminders, setIsSendingReminders] = useState(false);
+  const [isCompletingDigital, setIsCompletingDigital] = useState(false);
+  const [showFailedCharges, setShowFailedCharges] = useState(false);
+
+  // Digital-only backers have nothing to ship, so their survey can be
+  // closed for them in one go instead of reminding them forever.
+  const handleCompleteDigitalSurveys = async () => {
+    const count = stats?.digitalOnlySurveysPending || 0;
+    if (!projectId || count === 0) return;
+    if (!confirm(`Mark the survey complete for ${count} digital-only backer${count === 1 ? "" : "s"}? They have nothing to ship, so no address is needed. They will stop getting survey reminders.`)) return;
+    setIsCompletingDigital(true);
+    try {
+      const res = await apiFetch("/api/creator/indiekit/backers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "complete_digital_surveys", projectId, sendToAll: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not complete the surveys");
+      toast.success(`Completed the survey for ${data.results?.success ?? count} digital-only backers`);
+      onRefresh?.();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not complete the surveys");
+    } finally {
+      setIsCompletingDigital(false);
+    }
+  };
 
   const handleWhatsNextAction = async () => {
     const surveysPendingCount = stats?.surveysPending || 0;
@@ -98,6 +128,8 @@ export function OverviewTab({ stats, backers, timeline = [], projectId, onSwitch
 
   // Determine next action based on current state
   const surveysPending = stats?.surveysPending || 0;
+  const digitalOnlyPending = stats?.digitalOnlySurveysPending || 0;
+  const failedCharges = stats?.failedCharges || [];
   const notShipped = backers.filter(b => b.status !== "shipped").length;
 
   // Calculate post-campaign raised amounts across all projects
@@ -127,9 +159,50 @@ export function OverviewTab({ stats, backers, timeline = [], projectId, onSwitch
             <div>
               <h3 className="text-lg font-semibold">What&apos;s Next?</h3>
               {surveysPending > 0 ? (
-                <p className="text-teal-100">
-                  Send survey reminders to {surveysPending} backers who haven&apos;t completed their survey yet.
-                </p>
+                <div className="text-teal-100 space-y-1">
+                  <p>
+                    Send survey reminders to{" "}
+                    {onViewPendingSurveys ? (
+                      <button
+                        type="button"
+                        onClick={() => onViewPendingSurveys(false)}
+                        className="font-semibold text-white underline underline-offset-2 hover:no-underline"
+                        title="See who they are"
+                      >
+                        {surveysPending} backers
+                      </button>
+                    ) : (
+                      <>{surveysPending} backers</>
+                    )}{" "}
+                    who haven&apos;t completed their survey yet.
+                  </p>
+                  {digitalOnlyPending > 0 && (
+                    <p className="text-sm">
+                      {digitalOnlyPending} of them {digitalOnlyPending === 1 ? "is" : "are"} digital-only with nothing to ship.{" "}
+                      <button
+                        type="button"
+                        onClick={handleCompleteDigitalSurveys}
+                        disabled={isCompletingDigital}
+                        className="font-semibold text-white underline underline-offset-2 hover:no-underline disabled:opacity-60"
+                      >
+                        {isCompletingDigital ? "Completing…" : "Complete their surveys for them"}
+                      </button>
+                      {onViewPendingSurveys && (
+                        <>
+                          {" "}or{" "}
+                          <button
+                            type="button"
+                            onClick={() => onViewPendingSurveys(true)}
+                            className="font-semibold text-white underline underline-offset-2 hover:no-underline"
+                          >
+                            review them first
+                          </button>
+                        </>
+                      )}
+                      .
+                    </p>
+                  )}
+                </div>
               ) : notShipped > 0 ? (
                 <p className="text-teal-100">
                   All surveys collected! Ready to start shipping {notShipped} orders.
@@ -332,13 +405,20 @@ export function OverviewTab({ stats, backers, timeline = [], projectId, onSwitch
               <p className="text-2xl font-bold">{stats?.chargeStats?.notCharged || 0}</p>
               <p className="text-sm text-muted-foreground">Not Charged</p>
             </div>
-            <div className="rounded-lg border p-4 text-center">
+            <button
+              type="button"
+              onClick={() => setShowFailedCharges(true)}
+              disabled={failedCharges.length === 0}
+              className="rounded-lg border p-4 text-center transition-colors enabled:hover:bg-muted/60 enabled:cursor-pointer"
+              title={failedCharges.length > 0 ? "See who these were" : undefined}
+            >
               <div className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-red-100 mb-2">
                 <AlertCircle className="h-5 w-5 text-red-600" />
               </div>
               <p className="text-2xl font-bold">{stats?.chargeStats?.errored || 0}</p>
-              <p className="text-sm text-muted-foreground">Errored</p>
-            </div>
+              <p className="text-sm text-muted-foreground">Failed checkouts</p>
+              {failedCharges.length > 0 && <p className="text-xs text-teal-600 mt-1 underline">See who</p>}
+            </button>
             <div className="rounded-lg border p-4 text-center">
               <div className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-green-100 mb-2">
                 <CheckCircle2 className="h-5 w-5 text-green-600" />
@@ -409,6 +489,7 @@ export function OverviewTab({ stats, backers, timeline = [], projectId, onSwitch
           )}
         </CardContent>
       </Card>
+      <FailedChargesDialog open={showFailedCharges} onOpenChange={setShowFailedCharges} failedCharges={failedCharges} />
     </div>
   );
 }

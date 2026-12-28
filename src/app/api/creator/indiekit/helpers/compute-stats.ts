@@ -9,6 +9,18 @@ interface ComputeStatsInput {
   postCampaignPerProject: { projectId: string; projectTitle: string; amount: number }[];
   /** Count of FAILED pledges (they're excluded from the pledges list). */
   failedChargesCount?: number;
+  /** The FAILED pledges themselves, for the "who was it" list. */
+  failedCharges?: {
+    id: string; name: string; email: string; amount: number; reward: string;
+    attemptedAt: string; reason: string; backedSince: boolean;
+  }[];
+}
+
+/** Nothing on the order needs posting: no physical tier, no physical add-on. */
+export function isDigitalOnlyPledge(p: any): boolean {
+  const rewardShips = !!p.reward && p.reward.shippingType !== "NO_SHIPPING";
+  const addonShips = (p.addons || []).some((a: any) => a.addon && a.addon.shippingType !== "NO_SHIPPING");
+  return !rewardShips && !addonShips;
 }
 
 export function computeStats({
@@ -19,11 +31,24 @@ export function computeStats({
   postCampaignTotal,
   postCampaignPerProject,
   failedChargesCount = 0,
+  failedCharges = [],
 }: ComputeStatsInput) {
   // Calculate stats
   const totalBackers = pledges.filter((p: any) => p.status === "COMPLETED").length;
   const surveysCompleted = surveyResponses.filter((sr: any) => sr.isComplete).length;
   const surveysPending = totalBackers - surveysCompleted;
+  // Of those, the ones with nothing to ship. The creator can close these
+  // out in one go instead of nagging people who already have their files.
+  const completedSurveyPledgeIds = new Set(
+    surveyResponses.filter((sr: any) => sr.isComplete).map((sr: any) => sr.pledgeId)
+  );
+  const digitalOnlySurveysPending = pledges.filter(
+    (p: any) =>
+      p.status === "COMPLETED" &&
+      !p.surveyCompleted &&
+      !completedSurveyPledgeIds.has(p.id) &&
+      isDigitalOnlyPledge(p)
+  ).length;
 
   // Count fulfilled backers (those with shipped status in fulfillmentStatus)
   const fulfilledBackers = pledges.filter(
@@ -176,6 +201,8 @@ export function computeStats({
     fulfilledBackers,
     surveysCompleted,
     surveysPending,
+    digitalOnlySurveysPending,
+    failedCharges,
     totalRaised: Number(selectedProject.currentAmount),
     addOnPurchases: Number(addOnSales._sum.amount || 0), // Total campaign addon sales (all time)
     postSurveyAddonRevenue, // Revenue from post-campaign IndieKit order edits only

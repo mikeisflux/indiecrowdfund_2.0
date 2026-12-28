@@ -16,12 +16,14 @@ interface DashboardTabProps {
   timeline: TimelineEntry[];
   projectId: string;
   onSwitchTab: (tab: string) => void;
+  onViewPendingSurveys?: (digitalOnly?: boolean) => void;
+  onRefresh?: () => void;
 }
 
 /**
  * Dashboard Tab - Merges Overview + Counts from v1
  */
-export function DashboardTab({ stats, backers, timeline, projectId, onSwitchTab }: DashboardTabProps) {
+export function DashboardTab({ stats, backers, timeline, projectId, onSwitchTab, onViewPendingSurveys, onRefresh }: DashboardTabProps) {
   const [subTab, setSubTab] = useState("overview");
 
   return (
@@ -47,6 +49,8 @@ export function DashboardTab({ stats, backers, timeline, projectId, onSwitchTab 
             timeline={timeline}
             projectId={projectId}
             onSwitchTab={onSwitchTab}
+            onViewPendingSurveys={onViewPendingSurveys}
+            onRefresh={onRefresh}
           />
         </TabsContent>
 

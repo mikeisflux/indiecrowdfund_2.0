@@ -249,6 +249,9 @@ export default function IndieKitPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
+  // Lifted out of the Backers tab so "see who's left" links elsewhere can
+  // open the list already filtered to pending surveys.
+  const [backersSurveyFilter, setBackersSurveyFilter] = useState<string>("all");
   const [selectedBackers, setSelectedBackers] = useState<string[]>([]);
   const [packageGroupFilter, setPackageGroupFilter] = useState<string>("all");
   const [workflowActionLoading, setWorkflowActionLoading] = useState<string | null>(null);
@@ -599,6 +602,15 @@ export default function IndieKitPage() {
     }
   };
 
+  // Open the Backers list filtered to surveys still outstanding.
+  const handleViewPendingSurveys = (digitalOnly = false) => {
+    setStatusFilter("all");
+    setSearchQuery("");
+    setBackersSurveyFilter(digitalOnly ? "pending_digital" : "pending");
+    setActiveSection("always");
+    setActiveAlwaysTab("backers");
+  };
+
   // Phase tab selection
   const handleSelectPhaseTab = (tab: PhaseTab) => {
     setActiveSection("phase");
@@ -691,6 +703,7 @@ export default function IndieKitPage() {
               workflowActionLoading={workflowActionLoading}
               onWorkflowAction={handleWorkflowAction}
               onNavigateToTab={handleNavigateFromWorkflow}
+              onViewPendingSurveys={() => handleViewPendingSurveys(false)}
               onGiveFeedback={() => setIsNPSDialogOpen(true)}
             />
           </div>
@@ -723,7 +736,15 @@ export default function IndieKitPage() {
                     <Package className="h-4 w-4 text-muted-foreground" />
                     <span className="text-sm text-muted-foreground">Add-on Sales</span>
                   </div>
-                  <p className="text-2xl font-bold mt-1">${(stats?.postSurveyAddonRevenue || 0).toLocaleString()}</p>
+                  {/* Everything backers bought as add-ons, at checkout or in
+                      the survey. This tile used to show only unpaid balances
+                      from order edits, so it read $0 on campaigns with
+                      thousands in add-ons. */}
+                  <p className="text-2xl font-bold mt-1">${(stats?.addOnPurchases || 0).toLocaleString()}</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    {stats?.totalAddonItems || 0} item{(stats?.totalAddonItems || 0) === 1 ? "" : "s"} · {stats?.backersWithAddons || 0} backer{(stats?.backersWithAddons || 0) === 1 ? "" : "s"}
+                    {(stats?.postSurveyAddonRevenue || 0) > 0 ? ` · $${(stats?.postSurveyAddonRevenue || 0).toLocaleString()} still owed` : ""}
+                  </p>
                 </CardContent>
               </Card>
               <Card>
@@ -826,6 +847,8 @@ export default function IndieKitPage() {
                   backers={activeBackers}
                   timeline={timeline}
                   projectId={selectedProjectId}
+                  onViewPendingSurveys={handleViewPendingSurveys}
+                  onRefresh={fetchData}
                   onSwitchTab={(tab) => {
                     // Map v1 tab switches to v2
                     const alwaysMapping: Record<string, AlwaysAvailableTab> = {
@@ -857,6 +880,8 @@ export default function IndieKitPage() {
                   onSearchChange={setSearchQuery}
                   statusFilter={statusFilter}
                   onStatusFilterChange={setStatusFilter}
+                  surveyFilter={backersSurveyFilter}
+                  onSurveyFilterChange={setBackersSurveyFilter}
                   selectedBackers={selectedBackers}
                   onToggleBackerSelection={toggleBackerSelection}
                   onSelectAllBackers={selectAllBackers}

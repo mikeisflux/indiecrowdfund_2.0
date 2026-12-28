@@ -29,6 +29,10 @@ const bulkActionSchema = z.object({
     // Set the fulfilment status by hand, in either direction — the only way
     // to take a "Complete" order back to in progress or not started.
     "set_fulfillment_status",
+    // Close the survey on behalf of backers whose order has nothing to
+    // ship. Orders with a physical item are skipped: those need an address,
+    // which the creator enters through "Fill out for them".
+    "complete_digital_surveys",
   ]),
   pledgeIds: z.array(z.string()).optional(),
   sendToAll: z.boolean().optional(),
@@ -70,7 +74,7 @@ export async function POST(req: NextRequest) {
     // sync_tracking is campaign-wide: it asks the carriers which shipments
     // have tracking now, and there is no sensible way to select that in
     // advance. Everything else operates on a chosen set of backers.
-    const ACTIONS_WITHOUT_PLEDGE_IDS = new Set(["send_survey_reminder", "sync_tracking"]);
+    const ACTIONS_WITHOUT_PLEDGE_IDS = new Set(["send_survey_reminder", "sync_tracking", "complete_digital_surveys"]);
     if (!ACTIONS_WITHOUT_PLEDGE_IDS.has(action) && (!rawPledgeIds || rawPledgeIds.length === 0)) {
       return NextResponse.json({ error: "pledgeIds is required for this action" }, { status: 400 });
     }
@@ -84,6 +88,17 @@ export async function POST(req: NextRequest) {
       });
       pledgeIds = allPledges.map(p => p.id);
     } else if (action === "send_survey_reminder" && pledgeIds.length === 0) {
+      return NextResponse.json({ error: "No backers selected" }, { status: 400 });
+    } else if (action === "complete_digital_surveys" && sendToAll) {
+      const pending = await db.pledge.findMany({
+        where: { projectId, status: "COMPLETED", deletedAt: null, surveyCompleted: false },
+        select: { id: true },
+      });
+      pledgeIds = pending.map(p => p.id);
+      if (pledgeIds.length === 0) {
+        return NextResponse.json({ success: true, action, results: { success: 0, failed: 0, skipped: 0 } });
+      }
+    } else if (action === "complete_digital_surveys" && pledgeIds.length === 0) {
       return NextResponse.json({ error: "No backers selected" }, { status: 400 });
     }
 
@@ -170,7 +185,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "No valid pledges found" }, { status: 400 });
     }
 
-    const results: { success: number; failed: number; errors?: string[] } = {
+    const results: { success: number; failed: number; skipped?: number; errors?: string[] } = {
       success: 0,
       failed: 0,
       errors: [],
@@ -256,6 +271,59 @@ export async function POST(req: NextRequest) {
         results.success = emailsSent;
         results.failed = pledgeIds.length - emailsSent;
         if (emailErrors.length > 0) results.errors = emailErrors;
+        break;
+      }
+
+      case "complete_digital_surveys": {
+        const survey = await db.survey.findUnique({ where: { projectId }, select: { id: true } });
+        if (!survey) {
+          return NextResponse.json({ error: "No survey found for this project" }, { status: 400 });
+        }
+        const candidates = await db.pledge.findMany({
+          where: { id: { in: pledges.map(p => p.id) }, status: "COMPLETED", surveyCompleted: false },
+          select: {
+            id: true,
+            reward: { select: { shippingType: true } },
+            addons: { select: { addon: { select: { shippingType: true } } } },
+          },
+        });
+        const digital = candidates.filter(
+          (p: { reward: { shippingType: string } | null; addons: { addon: { shippingType: string } }[] }) =>
+            (!p.reward || p.reward.shippingType === "NO_SHIPPING") &&
+            p.addons.every(a => a.addon.shippingType === "NO_SHIPPING")
+        );
+        results.skipped = pledges.length - digital.length;
+        const now = new Date();
+        for (const p of digital) {
+          try {
+            await db.$transaction([
+              db.surveyResponse.upsert({
+                where: { pledgeId: p.id },
+                create: {
+                  surveyId: survey.id,
+                  pledgeId: p.id,
+                  itemResponses: {},
+                  backerResponses: {},
+                  isComplete: true,
+                  completedAt: now,
+                  completedBy: "CREATOR",
+                  completedById: session.user.id,
+                },
+                // Keep anything the backer had already saved as a draft.
+                update: { isComplete: true, completedAt: now, completedBy: "CREATOR", completedById: session.user.id },
+              }),
+              db.pledge.update({ where: { id: p.id }, data: { surveyCompleted: true } }),
+            ]);
+            results.success++;
+          } catch (err) {
+            results.failed++;
+            results.errors?.push(`Pledge ${p.id}: ${String(err)}`);
+          }
+        }
+        backersLogger.info(
+          { projectId, actorId: session.user.id, completed: results.success, skippedPhysical: results.skipped, failed: results.failed },
+          "Digital-only surveys completed by creator"
+        );
         break;
       }
 
