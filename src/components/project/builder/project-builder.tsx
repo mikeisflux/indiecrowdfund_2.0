@@ -163,6 +163,14 @@ export function ProjectBuilder() {
         return false;
       }
 
+      // Read rewards from the store at call time, not from this render's
+      // closure. "Save" on an approved project runs two saves back to back
+      // (save, then submit-for-review, which saves again). The first save
+      // writes the new rewards' ids into the store, but the closure still
+      // held the id-less copies, so the second save created every new
+      // reward a second time. Creators saw each new add-on appear twice.
+      const rewards = useProjectStore.getState().rewards;
+
       // Transform rewards to include items from the items store
       let transformedRewards = rewards.map((reward) => ({
         id: reward.id,
@@ -793,11 +801,10 @@ export function ProjectBuilder() {
 
   const confirmSaveAndResubmit = async () => {
     setShowReReviewWarning(false);
-    const saved = await saveProject();
-    if (saved) {
-      // Resubmit for review after saving
-      await handleSubmitForReview();
-    }
+    // handleSubmitForReview saves first, so saving here as well meant two
+    // saves per click (and, before saveProject read live store state, two
+    // copies of every newly added reward).
+    await handleSubmitForReview();
   };
 
   const renderStep = () => {
