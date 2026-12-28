@@ -822,8 +822,15 @@ export async function processEmailQueue(): Promise<{ processed: number; errors: 
       // Expected operational outcomes — user unsubscribed, spam complaint,
       // bounced/blocked address — are not errors. Log at info level so
       // they don't pollute the error dashboard.
+      // A send refused before it left us (address on the suppression list,
+      // recipient unsubscribed) is expected whatever the stored reason says.
+      // The reason is the provider's original bounce text, e.g. Comcast's
+      // "554 … found on one or more DNSBLs", which contains none of the
+      // words below and was being logged as an error every day the
+      // automation queued another email to that address.
       const errMsg = String(result.error || "");
       const isExpectedOutcome =
+        isPermanentFailure ||
         errMsg.includes("unsubscribed") ||
         errMsg.includes("Spam complaint") ||
         errMsg.includes("bounced") ||

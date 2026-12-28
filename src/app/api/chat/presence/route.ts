@@ -107,7 +107,16 @@ export async function GET(req: NextRequest) {
         vanityUrl: string | null;
       };
     };
-    const users = (presenceRecords as PresenceRecord[]).map((record) => ({
+    // NULL roomIds are not deduplicated by the unique index, so two racing
+    // first heartbeats can leave one person with two rows. Show them once
+    // (rows are newest first).
+    const seenUsers = new Set<string>();
+    const uniqueRecords = (presenceRecords as PresenceRecord[]).filter((record) => {
+      if (seenUsers.has(record.user.id)) return false;
+      seenUsers.add(record.user.id);
+      return true;
+    });
+    const users = uniqueRecords.map((record) => ({
       ...record.user,
       status:
         record.lastActiveAt >= inactiveThreshold
@@ -141,18 +150,30 @@ export async function POST(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const roomId = searchParams.get("roomId");
 
-    await db.chatPresence.upsert({
-      where: {
-        userId_roomId: { userId: session.user.id, roomId: roomId || null },
-      },
-      update: { lastActiveAt: new Date() },
-      create: {
-        userId: session.user.id,
-        roomId: roomId || null,
-        lastActiveAt: new Date(),
-        joinedAt: new Date(),
-      },
-    });
+    const now = new Date();
+    if (roomId) {
+      await db.chatPresence.upsert({
+        where: { userId_roomId: { userId: session.user.id, roomId } },
+        update: { lastActiveAt: now },
+        create: { userId: session.user.id, roomId, lastActiveAt: now, joinedAt: now },
+      });
+    } else {
+      // The legacy global feed has roomId NULL. Prisma refuses a NULL in a
+      // compound-unique `where` ("Argument roomId must not be null"), so the
+      // upsert above threw on every heartbeat from the global chat and the
+      // route answered 500. Postgres also treats NULLs as distinct in a
+      // unique index, so the row is matched by hand: touch it if it exists,
+      // create it otherwise.
+      const touched = await db.chatPresence.updateMany({
+        where: { userId: session.user.id, roomId: null },
+        data: { lastActiveAt: now },
+      });
+      if (touched.count === 0) {
+        await db.chatPresence.create({
+          data: { userId: session.user.id, roomId: null, lastActiveAt: now, joinedAt: now },
+        });
+      }
+    }
 
     return NextResponse.json({ ok: true });
   } catch (error) {

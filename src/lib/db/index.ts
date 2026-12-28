@@ -232,6 +232,13 @@ function getPrismaClient(): PrismaClient {
         // caller as the Postgres message; Postgres class 42 is "syntax
         // error or access rule violation", never a server fault.
         "Raw query failed. Code: `42",
+        // Same source, Postgres class 22 "data exception": a bad literal in
+        // an ad-hoc query (an enum value that does not exist, a malformed
+        // date). The caller gets the message; nothing is wrong server-side.
+        "Raw query failed. Code: `22",
+        // And a SELECT of a column type the driver adapter cannot hand back
+        // (regclass, for instance). Also a caller mistake.
+        "Failed to deserialize column of type",
       ];
 
        

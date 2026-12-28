@@ -32,10 +32,32 @@ export function ErrorReporter() {
       /DataDog/i,
       /Datadog/i,
       /Sucuri/i,
+      // Search-engine renderers. Googlebot's rendering service answers its
+      // own sub-requests with a synthetic "429 kErrorDropped" (or an empty
+      // 500) when it decides not to spend crawl budget on them; those
+      // responses never touched our server, yet each one was reported as
+      // an HTTP error on a project page.
+      /Googlebot/i,
+      /Google-InspectionTool/i,
+      /GoogleOther/i,
+      /Storebot-Google/i,
+      /bingbot/i,
+      /BingPreview/i,
+      /DuckDuckBot/i,
+      /YandexBot/i,
+      /Applebot/i,
+      /PetalBot/i,
+      /facebookexternalhit/i,
+      /Chrome-Lighthouse/i,
+      /HeadlessChrome/i,
     ];
     if (MONITORING_BOT_UA_PATTERNS.some((p) => p.test(ua))) {
       return; // No listeners mounted at all
     }
+
+    // Unpatched fetch, captured before the interceptor below wraps it, for
+    // re-downloading a truncated chunk without reporting on itself.
+    const originalFetchForRecovery = window.fetch.bind(window);
 
     const reportError = (message: string, stack?: string, metadata?: Record<string, unknown>) => {
       fetch("/api/error-report", {
@@ -263,6 +285,33 @@ export function ErrorReporter() {
       if (isBrowserNoise(event.message, event.error?.stack)) return;
       if (event.error?.name === "ChunkLoadError") return;
       if (isInjectedReferenceError(event.message, event.error?.stack)) return;
+      // A build chunk that ends mid-file ("Unexpected end of input") is a
+      // download that was cut short and then kept by the browser or a proxy.
+      // Because chunks are served immutable for a year, that visitor stays
+      // broken on every page using the chunk until the next deploy. Replace
+      // the cached copy and reload once; only report if that did not help.
+      const isTruncatedChunk =
+        /Unexpected end of (input|script)|got end of script/i.test(event.message) &&
+        !!event.filename &&
+        event.filename.includes("/_next/static/");
+      if (isTruncatedChunk) {
+        const key = `icf-chunk-refetch:${event.filename}`;
+        let alreadyTried = true; // if storage is unavailable, never loop
+        let marked = false;
+        try {
+          alreadyTried = sessionStorage.getItem(key) === "1";
+          if (!alreadyTried) {
+            sessionStorage.setItem(key, "1");
+            marked = true;
+          }
+        } catch {}
+        if (marked) {
+          originalFetchForRecovery(event.filename, { cache: "reload" })
+            .catch(() => undefined)
+            .finally(() => window.location.reload());
+          return;
+        }
+      }
       // Where it came from. A worker's uncaught error reaches window with no
       // stack, so without the script URL a report like "Module scripts don't
       // support importScripts()" cannot be traced to pdf.js, hls.js or an
@@ -598,8 +647,11 @@ export function ErrorReporter() {
           /"(error|message)"\s*:\s*"/.test(body);
         const isTransientMaintenance5xx =
           response.status >= 500 && (body.startsWith("<") || /Site Maintenance/i.test(body));
+        // A crawler's renderer dropping its own sub-request (see the bot
+        // list above), for renderers that do not announce themselves.
+        const isCrawlerDroppedRequest = /kErrorDropped/.test(body);
 
-        if (!isHandledClient4xx && !isTransientMaintenance5xx) {
+        if (!isHandledClient4xx && !isTransientMaintenance5xx && !isCrawlerDroppedRequest) {
           reportError(
             `HTTP ${response.status} ${response.statusText}: ${requestUrl}`,
             undefined,
