@@ -46,6 +46,8 @@ export interface CampaignAmountDisplay {
 export interface ProjectData {
   /** Ended campaign still taking orders (pre-order store). */
   acceptingPreOrders?: boolean;
+  /** This viewer holds a creator's invite to finish a failed checkout. */
+  invitedCheckout?: boolean;
   id: string;
   title: string;
   subtitle: string;

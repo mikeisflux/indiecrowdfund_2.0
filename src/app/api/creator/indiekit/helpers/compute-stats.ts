@@ -13,7 +13,10 @@ interface ComputeStatsInput {
   failedCharges?: {
     id: string; name: string; email: string; amount: number; reward: string;
     attemptedAt: string; reason: string; backedSince: boolean;
+    invitedAt?: string | null; inviteExpiresAt?: string | null; inviteActive?: boolean;
   }[];
+  /** Why this campaign cannot take invited checkouts, or null when it can. */
+  checkoutInviteBlockedReason?: string | null;
 }
 
 /** Nothing on the order needs posting: no physical tier, no physical add-on. */
@@ -32,6 +35,7 @@ export function computeStats({
   postCampaignPerProject,
   failedChargesCount = 0,
   failedCharges = [],
+  checkoutInviteBlockedReason = null,
 }: ComputeStatsInput) {
   // Calculate stats
   const totalBackers = pledges.filter((p: any) => p.status === "COMPLETED").length;
@@ -203,6 +207,7 @@ export function computeStats({
     surveysPending,
     digitalOnlySurveysPending,
     failedCharges,
+    checkoutInviteBlockedReason,
     totalRaised: Number(selectedProject.currentAmount),
     addOnPurchases: Number(addOnSales._sum.amount || 0), // Total campaign addon sales (all time)
     postSurveyAddonRevenue, // Revenue from post-campaign IndieKit order edits only

@@ -573,7 +573,7 @@ export default function ProjectPage() {
               ) : (
                 <Link href={`${projectPath}/pledge`}>
                   <Button className="bg-gradient-to-r from-[#05ce78] to-emerald-500 hover:from-[#04b86a] hover:to-emerald-600 text-white shadow-lg shadow-[#05ce78]/20">
-                    {acceptingPreOrders ? "Pre-order now" : "Back this project"}
+                    {project.invitedCheckout ? "Finish your pledge" : acceptingPreOrders ? "Pre-order now" : "Back this project"}
                   </Button>
                 </Link>
               )}
@@ -763,14 +763,16 @@ export default function ProjectPage() {
               ) : (
                 <Link href={`${projectPath}/pledge`} className="block">
                   <Button className="w-full bg-gradient-to-r from-[#05ce78] to-emerald-500 hover:from-[#04b86a] hover:to-emerald-600 text-white font-medium shadow-lg shadow-[#05ce78]/20 group" size="lg">
-                    {acceptingPreOrders ? "Pre-order now" : "Back this project"}
+                    {project.invitedCheckout ? "Finish your pledge" : acceptingPreOrders ? "Pre-order now" : "Back this project"}
                     <span className="ml-2 group-hover:translate-x-1 transition-transform">→</span>
                   </Button>
                 </Link>
               )}
               {acceptingPreOrders && (
                 <p className="text-sm text-amber-600 dark:text-amber-400 text-center">
-                  The campaign has ended — pre-orders are open. New orders ship with fulfillment.
+                  {project.invitedCheckout
+                    ? "The creator invited you to finish your pledge. This campaign is closed to the public, but your invite keeps it open for you."
+                    : "The campaign has ended — pre-orders are open. New orders ship with fulfillment."}
                 </p>
               )}
 

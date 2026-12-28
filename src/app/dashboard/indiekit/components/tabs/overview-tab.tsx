@@ -489,7 +489,14 @@ export function OverviewTab({ stats, backers, timeline = [], projectId, onSwitch
           )}
         </CardContent>
       </Card>
-      <FailedChargesDialog open={showFailedCharges} onOpenChange={setShowFailedCharges} failedCharges={failedCharges} />
+      <FailedChargesDialog
+        open={showFailedCharges}
+        onOpenChange={setShowFailedCharges}
+        failedCharges={failedCharges}
+        projectId={projectId}
+        inviteBlockedReason={stats?.checkoutInviteBlockedReason}
+        onInvited={onRefresh}
+      />
     </div>
   );
 }

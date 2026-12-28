@@ -28,6 +28,8 @@ export interface FulfillmentStats {
   digitalOnlySurveysPending?: number;
   /** Checkouts that never completed; these people are not backers. */
   failedCharges?: FailedCharge[];
+  /** Why this campaign cannot take invited checkouts, or null when it can. */
+  checkoutInviteBlockedReason?: string | null;
   totalRaised: number;
   addOnPurchases: number;
   postSurveyAddonRevenue: number;
@@ -67,6 +69,10 @@ export interface FailedCharge {
   reason: string;
   /** This person has a successful pledge on the campaign as well. */
   backedSince: boolean;
+  /** When the creator last invited them to finish checking out. */
+  invitedAt?: string | null;
+  inviteExpiresAt?: string | null;
+  inviteActive?: boolean;
 }
 
 export interface WorkflowStep {

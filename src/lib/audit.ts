@@ -69,7 +69,8 @@ export type AuditAction =
   | "SURVEY_REOPENED_FOR_BACKER"
   // Creator refunded a backer after the campaign closed, funded from their
   // chargeback protection card (or an admin resolved one under review).
-  | "CREATOR_FUNDED_REFUND";
+  | "CREATOR_FUNDED_REFUND"
+  | "CHECKOUT_INVITE_SENT";
 
 // Fields that should have their values masked in audit logs
 const SENSITIVE_FIELDS = new Set([

@@ -8,6 +8,7 @@ import { unlockThreshold, type UnlockAmount } from "@/lib/rewards/unlock";
 import { auth } from "@/lib/auth";
 import { getProjectStats, getProjectFundingSeries } from "@/lib/stats";
 import { resolveCampaignDisplay } from "@/lib/currency";
+import { hasActiveCheckoutInvite, inviteBlockedReason } from "@/lib/pledges/checkout-invite";
 
 export async function GET(
   req: NextRequest,
@@ -185,6 +186,17 @@ export async function GET(
       goalAmount: project.goalAmount,
     });
 
+    // Checkout invite: a signed-in viewer the creator invited to finish a
+    // failed checkout sees this closed campaign as open. Looked up only
+    // when the campaign has ended, for a signed-in viewer.
+    const campaignHasEnded = !!(project.endDate && new Date(project.endDate) < new Date());
+    const invitedCheckout =
+      !!userId &&
+      (campaignHasEnded || project.status === "FUNDED") &&
+      inviteBlockedReason(project, liveStats.currentAmount) === null &&
+      (await hasActiveCheckoutInvite(userId, project.id));
+
+
     const fundingSeries = await fundingSeriesPromise;
 
     // Fetch creator rating aggregation
@@ -272,12 +284,16 @@ export async function GET(
       // enforces, so the page never shows a Pre-order button the
       // checkout would reject.
       acceptingPreOrders:
-        !!project.preOrdersEnabled &&
-        !!(project.endDate && new Date(project.endDate) < new Date()) &&
-        (project.status === "LIVE" || project.status === "FUNDED") &&
-        (project.campaignType === "KEEP_IT_ALL" ||
-          project.status === "FUNDED" ||
-          liveStats.currentAmount >= Number(project.goalAmount)),
+        (!!project.preOrdersEnabled &&
+          !!(project.endDate && new Date(project.endDate) < new Date()) &&
+          (project.status === "LIVE" || project.status === "FUNDED") &&
+          (project.campaignType === "KEEP_IT_ALL" ||
+            project.status === "FUNDED" ||
+            liveStats.currentAmount >= Number(project.goalAmount))) ||
+        invitedCheckout,
+      // This viewer holds a creator's invite to finish a failed checkout,
+      // so the closed campaign is open for them alone.
+      invitedCheckout,
       // Creator
       creatorId: project.creatorId,
       creator: {

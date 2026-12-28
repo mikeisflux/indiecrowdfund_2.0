@@ -95,9 +95,6 @@ export async function POST(req: NextRequest) {
         select: { id: true },
       });
       pledgeIds = pending.map(p => p.id);
-      if (pledgeIds.length === 0) {
-        return NextResponse.json({ success: true, action, results: { success: 0, failed: 0, skipped: 0 } });
-      }
     } else if (action === "complete_digital_surveys" && pledgeIds.length === 0) {
       return NextResponse.json({ error: "No backers selected" }, { status: 400 });
     }

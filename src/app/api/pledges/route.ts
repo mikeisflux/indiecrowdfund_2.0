@@ -14,6 +14,7 @@ import {
 } from "@/lib/payments/divinitycoin";
 import { isPoolSoldOut } from "@/lib/payments/rewards";
 import { getProjectStats } from "@/lib/stats";
+import { hasActiveCheckoutInvite, inviteBlockedReason } from "@/lib/pledges/checkout-invite";
 import {
   formatUnlockAmount,
   isRewardLocked,
@@ -126,7 +127,21 @@ export async function POST(req: NextRequest) {
         canSettlePreOrder &&
         (project.status === "LIVE" || project.status === "FUNDED");
 
-      if (project.status !== "LIVE" && !(project.status === "FUNDED" && acceptingPreOrders)) {
+      // Checkout invite: the creator asked this one person, whose earlier
+      // checkout failed, to try again (IndieKit → failed checkouts). While
+      // the invite is active they may order on a closed campaign, under the
+      // same "the charge can settle" rule as a pre-order. Only looked up
+      // when the ordinary rules would refuse, so normal pledges pay nothing.
+      const closedToPublic =
+        (project.status !== "LIVE" && !(project.status === "FUNDED" && acceptingPreOrders)) ||
+        (campaignEnded && !acceptingPreOrders);
+      const invitedCheckout =
+        closedToPublic &&
+        inviteBlockedReason(project, liveRaised) === null &&
+        (await hasActiveCheckoutInvite(session.user.id, project.id));
+      const acceptingOrders = acceptingPreOrders || invitedCheckout;
+
+      if (project.status !== "LIVE" && !(project.status === "FUNDED" && acceptingOrders)) {
         return NextResponse.json(
           { error: "Project is not accepting pledges" },
           { status: 400 }
@@ -134,7 +149,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Check if project has ended
-      if (campaignEnded && !acceptingPreOrders) {
+      if (campaignEnded && !acceptingOrders) {
         return NextResponse.json(
           { error: "This campaign has ended and is no longer accepting pledges" },
           { status: 400 }

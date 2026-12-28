@@ -10,6 +10,8 @@ import { FailedChargesDialog } from "../dialogs/failed-charges-dialog";
 
 interface PaymentsTabProps {
   stats: FulfillmentStats | null;
+  projectId?: string;
+  onRefresh?: () => void;
 }
 
 /**
@@ -21,7 +23,7 @@ interface PaymentsTabProps {
  * they complete their survey. The figures stay because knowing how much is
  * uncollected is still worth seeing.
  */
-export function PaymentsTab({ stats }: PaymentsTabProps) {
+export function PaymentsTab({ stats, projectId, onRefresh }: PaymentsTabProps) {
   const chargeStats = stats?.chargeStats;
   const failedCharges = stats?.failedCharges || [];
   const [showFailedCharges, setShowFailedCharges] = useState(false);
@@ -115,7 +117,14 @@ export function PaymentsTab({ stats }: PaymentsTabProps) {
           )}
         </CardContent>
       </Card>
-      <FailedChargesDialog open={showFailedCharges} onOpenChange={setShowFailedCharges} failedCharges={failedCharges} />
+      <FailedChargesDialog
+        open={showFailedCharges}
+        onOpenChange={setShowFailedCharges}
+        failedCharges={failedCharges}
+        projectId={projectId}
+        inviteBlockedReason={stats?.checkoutInviteBlockedReason}
+        onInvited={onRefresh}
+      />
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { inviteBlockedReason, isInviteActive, readCheckoutInvite } from "@/lib/pledges/checkout-invite";
 import { NextRequest, NextResponse } from "next/server";
 import { formatError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
@@ -437,6 +438,7 @@ export async function GET(req: NextRequest) {
             createdAt: true,
             lastFailureReason: true,
             userId: true,
+            metadata: true,
             user: { select: { name: true, email: true } },
             reward: { select: { title: true } },
           },
@@ -453,8 +455,11 @@ export async function GET(req: NextRequest) {
     );
     const failedCharges = failedPledges.map((p: {
       id: string; amount: unknown; createdAt: Date; lastFailureReason: string | null; userId: string | null;
+      metadata: unknown;
       user: { name: string | null; email: string | null } | null; reward: { title: string } | null;
-    }) => ({
+    }) => {
+      const invite = readCheckoutInvite(p.metadata);
+      return {
       id: p.id,
       name: p.user?.name || "Unknown",
       email: p.user?.email || "",
@@ -463,7 +468,23 @@ export async function GET(req: NextRequest) {
       attemptedAt: p.createdAt.toISOString(),
       reason: p.lastFailureReason || "Payment did not complete",
       backedSince: !!p.userId && backedUserIds.has(p.userId),
-    }));
+      invitedAt: invite?.sentAt ?? null,
+      inviteExpiresAt: invite?.expiresAt ?? null,
+      inviteActive: isInviteActive(invite),
+      };
+    });
+    // Whether this campaign can take an invited checkout at all, so the
+    // dialog can say why not instead of offering a button that fails.
+    let checkoutInviteBlockedReason: string | null = null;
+    if (failedCharges.length > 0) {
+      const inviteProject = await db.project.findUnique({
+        where: { id: selectedProjectId },
+        select: { status: true, campaignType: true, paymentProcessor: true, goalAmount: true, currentAmount: true },
+      });
+      checkoutInviteBlockedReason = inviteProject
+        ? inviteBlockedReason(inviteProject, Number(inviteProject.currentAmount))
+        : "Project not found";
+    }
     const { stats, chargeStats: statsChargeStats, totalBackers, surveysCompleted } = computeStats({
       pledges,
       surveyResponses,
@@ -473,6 +494,7 @@ export async function GET(req: NextRequest) {
       postCampaignPerProject,
       failedChargesCount,
       failedCharges,
+      checkoutInviteBlockedReason,
     });
 
     // Process backers for display

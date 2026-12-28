@@ -995,6 +995,8 @@ export default function IndieKitPage() {
               {activeSection === "phase" && activePhaseTab === "payments" && (
                 <PaymentsTab
                   stats={stats}
+                  projectId={selectedProjectId}
+                  onRefresh={fetchData}
                 />
               )}
 

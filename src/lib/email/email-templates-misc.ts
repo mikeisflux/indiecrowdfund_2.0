@@ -172,6 +172,82 @@ export async function sendSurveyAvailableEmail(
 }
 
 /**
+ * Creator's invite to someone whose checkout failed (IndieKit → Failed
+ * checkouts → Send invite). Says plainly that nothing was charged, links to
+ * the campaign's checkout with their tier preselected, and gives the date
+ * the invite stops working. The invite itself is what lets them check out
+ * on a campaign that has closed.
+ */
+export async function sendCheckoutInviteEmail(params: {
+  email: string;
+  backerName: string;
+  projectTitle: string;
+  creatorName: string;
+  checkoutUrl: string;
+  rewardTitle: string | null;
+  amount: number;
+  expiresAt: Date;
+  campaignClosed: boolean;
+}) {
+  const { email, backerName, projectTitle, creatorName, checkoutUrl, rewardTitle, amount, expiresAt, campaignClosed } = params;
+  const until = expiresAt.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+
+  const html = `
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Finish your pledge</title>
+      </head>
+      <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+        <div style="text-align: center; margin-bottom: 30px;">
+          <h1 style="color: #333; margin: 0;">${APP_NAME}</h1>
+        </div>
+
+        <div style="background: #f9f9f9; border-radius: 8px; padding: 30px; margin-bottom: 20px;">
+          <h2 style="margin-top: 0; color: #333;">Your pledge didn&#x27;t go through. Want to try again?</h2>
+          <p>Hi ${escapeHtml(backerName || "there")},</p>
+          <p>You started a pledge to <strong>&ldquo;${escapeHtml(projectTitle)}&rdquo;</strong>, but the payment did not complete. <strong>You were not charged</strong> and you are not currently a backer.</p>
+          <p><strong>${escapeHtml(creatorName)}</strong> has invited you to finish it.${campaignClosed ? " The campaign has closed to the public, but this invite keeps it open for you." : ""}</p>
+        </div>
+
+        ${rewardTitle ? `
+        <div style="background: #fff; border: 1px solid #e5e5e5; border-radius: 8px; padding: 20px; margin-bottom: 20px;">
+          <p style="margin: 0 0 6px 0; color: #666; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;">What you picked</p>
+          <p style="margin: 0; font-size: 16px;"><strong>${escapeHtml(rewardTitle)}</strong>${amount > 0 ? ` &middot; $${amount.toFixed(2)}` : ""}</p>
+          <p style="margin: 8px 0 0 0; color: #666; font-size: 13px;">You can change the tier or add-ons at checkout.</p>
+        </div>` : ""}
+
+        <div style="text-align: center; margin: 30px 0;">
+          <a href="${checkoutUrl}" style="display: inline-block; background: #028858; color: #fff; padding: 14px 35px; text-decoration: none; border-radius: 6px; font-weight: 600; font-size: 16px;">
+            Finish My Pledge
+          </a>
+        </div>
+
+        <div style="background: #fffbeb; border-radius: 8px; padding: 15px; margin-bottom: 20px; border: 1px solid #fef3c7;">
+          <p style="margin: 0; font-size: 14px; color: #92400e;">This invite works until <strong>${until}</strong>. Sign in with this email address (${escapeHtml(email)}) so the checkout recognizes it. Your card is charged when you complete checkout.</p>
+        </div>
+
+        <p style="color: #666; font-size: 14px;">Not interested any more? Ignore this email and nothing happens. You will not be charged.</p>
+
+        <div style="text-align: center; color: #999; font-size: 12px; margin-top: 30px;">
+          <p>You received this email because you started a pledge to "${escapeHtml(projectTitle)}" on ${APP_NAME}.</p>
+          <p>&copy; ${new Date().getFullYear()} ${APP_NAME}. All rights reserved.</p>
+        </div>
+      </body>
+    </html>
+  `;
+
+  return queueEmail({
+    to: email,
+    subject: `Finish your pledge to "${projectTitle}"`,
+    html,
+    priority: EMAIL_PRIORITY.CREATOR,
+  });
+}
+
+/**
  * Automated survey reminder (cron/survey-reminders). Distinct from the
  * "survey available" email so a backer can tell a nudge from a new survey,
  * and so it can say how many reminders this is, when answers are due, and
