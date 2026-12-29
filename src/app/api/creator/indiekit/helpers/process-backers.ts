@@ -1,3 +1,4 @@
+import { isDigitalOnlyOrder, surveyNotNeeded } from "@/lib/surveys/survey-needed";
 import { resolvePledgeShippingAddress } from "@/lib/fulfillment/shipping-address";
 import { resolveTracking } from "@/lib/fulfillment/tracking-url";
 
@@ -127,7 +128,16 @@ export function processBackers(
     );
     // Locked orders are survey-complete too (the lock flow sets
     // pledge.surveyCompleted), even without a SurveyResponse row.
-    const surveyIsComplete = surveyResponse?.isComplete || pledge.surveyCompleted === true;
+    const surveyAnswered = surveyResponse?.isComplete || pledge.surveyCompleted === true;
+    // Nothing to ship and already fulfilled: there is nothing left to ask,
+    // so the order counts as settled without a response.
+    const digitalOnly = isDigitalOnlyOrder(
+      pledge.reward?.shippingType,
+      !!pledge.reward,
+      pledge.addons.map((a: any) => a.addon.shippingType)
+    );
+    const surveyNotNeededForOrder = !surveyAnswered && surveyNotNeeded(digitalOnly, pledge.fulfillmentStatus);
+    const surveyIsComplete = surveyAnswered || surveyNotNeededForOrder;
     // Submitted after Lock Orders: the creator may already have exported
     // or pushed, so this one needs calling out in the table.
     const surveyLate =
@@ -278,9 +288,10 @@ export function processBackers(
       surveyLate,
       // No physical tier and no physical add-on: nothing to post, so no
       // address is needed and the creator may close the survey for them.
-      digitalOnly:
-        (!pledge.reward || pledge.reward.shippingType === "NO_SHIPPING") &&
-        pledge.addons.every((a: any) => a.addon.shippingType === "NO_SHIPPING"),
+      digitalOnly,
+      // Settled because the order is digital and already delivered, not
+      // because the backer answered. Shown as "Not needed" in the list.
+      surveyNotNeeded: surveyNotNeededForOrder,
       addressComplete,
       pledgeDate: pledge.createdAt.toISOString(),
       tracking: trackingForBacker(pledge),

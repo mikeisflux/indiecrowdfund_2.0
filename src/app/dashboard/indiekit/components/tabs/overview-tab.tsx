@@ -178,14 +178,14 @@ export function OverviewTab({ stats, backers, timeline = [], projectId, onSwitch
                   </p>
                   {digitalOnlyPending > 0 && (
                     <p className="text-sm">
-                      {digitalOnlyPending} of them {digitalOnlyPending === 1 ? "is" : "are"} digital-only with nothing to ship.{" "}
+                      {digitalOnlyPending} of them {digitalOnlyPending === 1 ? "is" : "are"} digital-only with nothing to ship. They drop off this list automatically once their files are delivered, or you can{" "}
                       <button
                         type="button"
                         onClick={handleCompleteDigitalSurveys}
                         disabled={isCompletingDigital}
                         className="font-semibold text-white underline underline-offset-2 hover:no-underline disabled:opacity-60"
                       >
-                        {isCompletingDigital ? "Completing…" : "Complete their surveys for them"}
+                        {isCompletingDigital ? "completing…" : "complete their surveys now"}
                       </button>
                       {onViewPendingSurveys && (
                         <>

@@ -1,3 +1,4 @@
+import { isDigitalOnlyOrder, surveyNotNeeded } from "@/lib/surveys/survey-needed";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { formatError } from "@/lib/errors";
@@ -153,7 +154,19 @@ export async function GET(req: NextRequest) {
 
     const forCounts = pledges.map((p) => ({
       ...p,
-      surveyComplete: !!p.surveyResponse?.isComplete || p.surveyCompleted || p.orderLockStatus === "LOCKED",
+      surveyComplete:
+        !!p.surveyResponse?.isComplete ||
+        p.surveyCompleted ||
+        p.orderLockStatus === "LOCKED" ||
+        // Digital-only and already delivered: nothing left to ask.
+        surveyNotNeeded(
+          isDigitalOnlyOrder(
+            p.rewardId ? ctx.rewardsById.get(p.rewardId)?.shippingType : null,
+            !!p.rewardId,
+            p.addons.map((a) => ctx.rewardsById.get(a.addonId)?.shippingType)
+          ),
+          p.fulfillmentStatus
+        ),
       itemResponses: p.surveyResponse?.itemResponses,
     }));
 

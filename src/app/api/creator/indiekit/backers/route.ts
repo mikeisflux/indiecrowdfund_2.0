@@ -10,6 +10,7 @@ import { syncShopifyTracking } from "@/lib/shopify-push";
 import { decryptCredential } from "@/lib/encryption";
 import { logger } from "@/lib/logger";
 import { sendSurveyAvailableEmail } from "@/lib/email";
+import { isDigitalOnlyOrder, surveyNotNeeded } from "@/lib/surveys/survey-needed";
 
 const backersLogger = logger.child({ module: "indiekit-backers" });
 
@@ -208,16 +209,28 @@ export async function POST(req: NextRequest) {
         const completedPledgeIds = new Set(completedResponses.map(sr => sr.pledgeId));
 
         // Get the pending pledges with user data so we can email them
-        const pendingPledges = await db.pledge.findMany({
+        const pendingCandidates = await db.pledge.findMany({
           where: {
             id: { in: pledgeIds.filter(id => !completedPledgeIds.has(id)) },
             status: "COMPLETED",
           },
           select: {
             id: true,
+            fulfillmentStatus: true,
+            reward: { select: { shippingType: true } },
+            addons: { select: { addon: { select: { shippingType: true } } } },
             user: { select: { email: true, name: true } },
           },
         });
+        // A digital-only order that has already been fulfilled has nothing
+        // left to answer; do not email those backers.
+        const pendingPledges = pendingCandidates.filter(
+          (p: { fulfillmentStatus: string | null; reward: { shippingType: string } | null; addons: { addon: { shippingType: string } }[] }) =>
+            !surveyNotNeeded(
+              isDigitalOnlyOrder(p.reward?.shippingType, !!p.reward, p.addons.map((a) => a.addon.shippingType)),
+              p.fulfillmentStatus
+            )
+        );
 
         // Get project title and creator name for email
         const projectForEmail = await db.project.findFirst({

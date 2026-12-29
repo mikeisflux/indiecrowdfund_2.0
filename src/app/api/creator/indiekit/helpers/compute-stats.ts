@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { isDigitalOnlyOrder, surveyNotNeeded } from "@/lib/surveys/survey-needed";
 
 interface ComputeStatsInput {
   pledges: any[];
@@ -21,9 +22,11 @@ interface ComputeStatsInput {
 
 /** Nothing on the order needs posting: no physical tier, no physical add-on. */
 export function isDigitalOnlyPledge(p: any): boolean {
-  const rewardShips = !!p.reward && p.reward.shippingType !== "NO_SHIPPING";
-  const addonShips = (p.addons || []).some((a: any) => a.addon && a.addon.shippingType !== "NO_SHIPPING");
-  return !rewardShips && !addonShips;
+  return isDigitalOnlyOrder(
+    p.reward?.shippingType,
+    !!p.reward,
+    (p.addons || []).map((a: any) => a.addon?.shippingType)
+  );
 }
 
 export function computeStats({
@@ -39,19 +42,22 @@ export function computeStats({
 }: ComputeStatsInput) {
   // Calculate stats
   const totalBackers = pledges.filter((p: any) => p.status === "COMPLETED").length;
-  const surveysCompleted = surveyResponses.filter((sr: any) => sr.isComplete).length;
-  const surveysPending = totalBackers - surveysCompleted;
-  // Of those, the ones with nothing to ship. The creator can close these
-  // out in one go instead of nagging people who already have their files.
   const completedSurveyPledgeIds = new Set(
     surveyResponses.filter((sr: any) => sr.isComplete).map((sr: any) => sr.pledgeId)
   );
-  const digitalOnlySurveysPending = pledges.filter(
-    (p: any) =>
-      p.status === "COMPLETED" &&
-      !p.surveyCompleted &&
-      !completedSurveyPledgeIds.has(p.id) &&
-      isDigitalOnlyPledge(p)
+  const backerPledges = pledges.filter((p: any) => p.status === "COMPLETED");
+  const answered = (p: any) => p.surveyCompleted === true || completedSurveyPledgeIds.has(p.id);
+  // A digital-only order that has been fulfilled has nothing left to ask
+  // (see lib/surveys/survey-needed). It is settled without a response, so
+  // it leaves the pending count the moment its files go out.
+  const notNeeded = (p: any) => !answered(p) && surveyNotNeeded(isDigitalOnlyPledge(p), p.fulfillmentStatus);
+  const surveysNotNeeded = backerPledges.filter(notNeeded).length;
+  const surveysCompleted = backerPledges.filter((p: any) => answered(p) || notNeeded(p)).length;
+  const surveysPending = totalBackers - surveysCompleted;
+  // Digital-only orders whose files have NOT gone out yet. The creator can
+  // still close these surveys by hand; once delivered they settle unaided.
+  const digitalOnlySurveysPending = backerPledges.filter(
+    (p: any) => !answered(p) && !notNeeded(p) && isDigitalOnlyPledge(p)
   ).length;
 
   // Count fulfilled backers (those with shipped status in fulfillmentStatus)
@@ -205,6 +211,7 @@ export function computeStats({
     fulfilledBackers,
     surveysCompleted,
     surveysPending,
+    surveysNotNeeded,
     digitalOnlySurveysPending,
     failedCharges,
     checkoutInviteBlockedReason,

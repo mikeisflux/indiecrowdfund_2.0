@@ -24,7 +24,9 @@ export interface FulfillmentStats {
   fulfilledBackers: number;
   surveysCompleted: number;
   surveysPending: number;
-  /** Pending surveys on orders with nothing to ship. */
+  /** Digital-only orders already fulfilled: settled without a response. */
+  surveysNotNeeded?: number;
+  /** Pending surveys on digital-only orders whose files have not gone out yet. */
   digitalOnlySurveysPending?: number;
   /** Checkouts that never completed; these people are not backers. */
   failedCharges?: FailedCharge[];
@@ -108,6 +110,8 @@ export interface Backer {
   surveyCompleted: boolean;
   /** Nothing on the order ships (digital tier, digital add-ons only). */
   digitalOnly?: boolean;
+  /** Digital-only and already fulfilled, so no survey is needed. */
+  surveyNotNeeded?: boolean;
   /** Submitted after the creator locked orders (auto-locked on submit). */
   surveyLate?: boolean;
   addressComplete: boolean;

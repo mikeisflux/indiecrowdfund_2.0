@@ -1042,7 +1042,16 @@ export function BackersTab({
                     </span>
                   </TableCell>
                   <TableCell onClick={() => onOpenBackerDetail(backer)}>
-                    {backer.surveyCompleted ? (
+                    {backer.surveyNotNeeded ? (
+                      <Badge
+                        variant="outline"
+                        className="text-muted-foreground"
+                        title="Digital-only order that has already been delivered. There is nothing to ship, so no survey is needed and no reminders are sent."
+                      >
+                        <Check className="h-3 w-3 mr-1" />
+                        Not needed
+                      </Badge>
+                    ) : backer.surveyCompleted ? (
                       <Badge
                         variant="outline"
                         className={backer.surveyLate ? "text-orange-600 border-orange-200" : "text-green-600 border-green-200"}

@@ -21,6 +21,7 @@
  * ignore and "we don't know which cover you want in foil" is not.
  */
 
+import { isDigitalOnlyOrder, surveyNotNeeded } from "@/lib/surveys/survey-needed";
 import { db } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { sendSurveyReminderEmail } from "@/lib/email/email-templates-misc";
@@ -89,6 +90,7 @@ export async function runSurveyReminders(opts: { now?: Date; perRunLimit?: numbe
         id: true,
         userId: true,
         rewardId: true,
+        fulfillmentStatus: true,
         surveyReminderCount: true,
         surveyReminderSentAt: true,
         createdAt: true,
@@ -116,6 +118,16 @@ export async function runSurveyReminders(opts: { now?: Date; perRunLimit?: numbe
       if (budget <= 0) break;
       result.scanned++;
       if (pledge.surveyResponse?.isComplete || !pledge.user?.email || !allowed.has(pledge.userId)) {
+        result.skipped++;
+        continue;
+      }
+      // Digital-only and already fulfilled: nothing left to ask, so no nudge.
+      const digitalOnly = isDigitalOnlyOrder(
+        pledge.rewardId ? rewardsById.get(pledge.rewardId)?.shippingType : null,
+        !!pledge.rewardId,
+        pledge.addons.map((a: { addonId: string }) => rewardsById.get(a.addonId)?.shippingType)
+      );
+      if (surveyNotNeeded(digitalOnly, pledge.fulfillmentStatus)) {
         result.skipped++;
         continue;
       }
