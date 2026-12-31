@@ -103,7 +103,7 @@ function parseCount(s: string | undefined): number {
 }
 
 const ADDON_HEADER = /^\[Addon:\s*(\d+)\]\s*(.+)$/i;
-const SHORT_SKU_HEADER = /^[A-Z]\d{1,3}-[A-Z0-9-]+$/i; // P2-D, P1-DAG, P2-MTCYCC
+const SHORT_SKU_HEADER = /^[A-Z]{1,6}\d{1,3}-[A-Z0-9-]+$/i; // P2-D, P1-DAG, DS3-DD, SW3-APYCC
 
 export function parseKickstarterBackerReport(text: string): ParsedReport {
   const rows = parseCsv(text);
@@ -202,9 +202,22 @@ export function parseKickstarterBackerReport(text: string): ParsedReport {
 }
 
 /**
+ * Product codes written inside a longer name: "Digital Deluxe (DS3-DD)" →
+ * ["DS3DD"]. A code is letters, digits, a hyphen, then more. Only whole
+ * codes are returned, so "DS3-D" never matches a name that carries
+ * "DS3-DD" or "DS3-DAG".
+ */
+export function skuTokens(text: string): string[] {
+  const found = text.toUpperCase().match(/\b[A-Z]{1,6}\d{1,3}-[A-Z0-9]+(?:-[A-Z0-9]+)*\b/g) || [];
+  return found.map(normalizeItemKey);
+}
+
+/**
  * Does a backer's pledge include one of the qualifying items? Matches on
- * SKU, label or reward title, ignoring case and punctuation. An empty
- * qualifying list means every imported backer qualifies.
+ * SKU, label or reward title, ignoring case and punctuation, and on a
+ * product code written inside a label or title ("Digital PDF (DS3-D)"
+ * satisfies "DS3-D"). An empty qualifying list means every imported backer
+ * qualifies.
  */
 export function backerQualifies(
   backer: { rewardTitle: string | null; items: BackerItem[] },
@@ -213,8 +226,51 @@ export function backerQualifies(
   if (qualifyingItems.length === 0) return true;
   const wanted = new Set(qualifyingItems.map(normalizeItemKey).filter(Boolean));
   if (wanted.size === 0) return true;
-  if (backer.rewardTitle && wanted.has(normalizeItemKey(backer.rewardTitle))) return true;
-  return backer.items.some(
-    (it) => it.count > 0 && (wanted.has(normalizeItemKey(it.sku)) || wanted.has(normalizeItemKey(it.label)))
-  );
+  const hit = (text: string | null | undefined): boolean =>
+    !!text && (wanted.has(normalizeItemKey(text)) || skuTokens(text).some((t) => wanted.has(t)));
+  if (hit(backer.rewardTitle)) return true;
+  return backer.items.some((it) => it.count > 0 && (hit(it.sku) || hit(it.label)));
+}
+
+export interface AccessCodeFileRule {
+  fileId: string;
+  items: string[];
+}
+
+/** Read fileRules off the JSON column, dropping anything malformed. */
+export function readFileRules(raw: unknown): AccessCodeFileRule[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AccessCodeFileRule[] = [];
+  for (const r of raw) {
+    if (!r || typeof r !== "object") continue;
+    const fileId = (r as { fileId?: unknown }).fileId;
+    const items = (r as { items?: unknown }).items;
+    if (typeof fileId !== "string" || !Array.isArray(items)) continue;
+    out.push({ fileId, items: items.filter((x): x is string => typeof x === "string" && x.trim() !== "") });
+  }
+  return out;
+}
+
+/**
+ * Which of a code's files does this backer get? A file with a rule needs
+ * one of the rule's items on the pledge; a file with no rule (or an empty
+ * one) goes to everyone the code accepts.
+ */
+export function filesForBacker(
+  fileIds: string[],
+  rules: AccessCodeFileRule[],
+  backer: { rewardTitle: string | null; items: BackerItem[] }
+): string[] {
+  const byFile = new Map(rules.map((r) => [r.fileId, r.items]));
+  return fileIds.filter((id) => backerQualifies(backer, byFile.get(id) ?? []));
+}
+
+/**
+ * True when Kickstarter says the pledge never paid: the card was dropped,
+ * errored or the pledge was cancelled. Kickstarter's "Pledged Status" column
+ * reads "collected" for a paid pledge. An empty or unfamiliar status is
+ * treated as paid, so an export without the column still works.
+ */
+export function pledgeUnpaid(pledgedStatus: string | null | undefined): boolean {
+  return /dropped|errored|cancel|declin|fail|unpaid/i.test(pledgedStatus ?? "");
 }

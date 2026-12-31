@@ -4,6 +4,10 @@ import {
   parseKickstarterBackerReport,
   backerQualifies,
   normalizeBackerNumber,
+  skuTokens,
+  filesForBacker,
+  readFileRules,
+  pledgeUnpaid,
 } from "../kickstarter-backer-report";
 
 const HEADER =
@@ -96,5 +100,69 @@ describe("normalizeBackerNumber", () => {
   it("keeps digits only", () => {
     expect(normalizeBackerNumber(" #748 ")).toBe("748");
     expect(normalizeBackerNumber("Backer No. 12")).toBe("12");
+  });
+});
+
+describe("product codes inside names, and per-file rules", () => {
+  const backer = (rewardTitle: string | null, labels: string[]) => ({
+    rewardTitle,
+    items: labels.map((label, i) => ({ sku: `addon:${i}`, label, count: 1 })),
+  });
+
+  it("pulls whole product codes out of a longer name", () => {
+    expect(skuTokens("Digital Deluxe (DS3-DD)")).toEqual(["DS3DD"]);
+    expect(skuTokens("Dead Sexy #1 Digital PDF (DS1-D) (Add-on)")).toEqual(["DS1D"]);
+    expect(skuTokens("Art Print of Your Choice Clean SW3-APYCC")).toEqual(["SW3APYCC"]);
+    expect(skuTokens("Challenge Coin")).toEqual([]);
+  });
+
+  it("matches a code written inside a reward title or add-on name", () => {
+    expect(backerQualifies(backer("Digital PDF (DS3-D)", []), ["DS3-D"])).toBe(true);
+    expect(backerQualifies(backer(null, ["Dead Sexy #2 Digital Deluxe PDF (DS2-DD)"]), ["DS2-DD"])).toBe(true);
+  });
+
+  it("does not let a short code match a longer one", () => {
+    expect(backerQualifies(backer("Digital Deluxe (DS3-DD)", []), ["DS3-D"])).toBe(false);
+    expect(backerQualifies(backer("Digital Art Print Gallery PDF (DS3-DAG)", []), ["DS3-D"])).toBe(false);
+  });
+
+  it("reads SKU columns with a multi-letter series prefix", () => {
+    const csv = [
+      "Backer Number,Backer Name,Email,Reward Title,DS3-D,DS3-DD,DS1-D",
+      "7,A,a@example.com,Digital PDF,1,0,1",
+    ].join("\n");
+    const r = parseKickstarterBackerReport(csv);
+    expect(r.backers[0].items.map((i) => i.sku).sort()).toEqual(["DS1-D", "DS3-D", "reward"]);
+  });
+
+  it("gives each backer only the files their pledge covers", () => {
+    const rules = [
+      { fileId: "std", items: ["DS3-D", "DS3-DD"] },
+      { fileId: "deluxe", items: ["DS3-DD"] },
+      { fileId: "ds1", items: ["DS1-D"] },
+    ];
+    const all = ["std", "deluxe", "ds1", "bonus"]; // "bonus" has no rule
+    expect(filesForBacker(all, rules, backer("Digital PDF (DS3-D)", []))).toEqual(["std", "bonus"]);
+    expect(filesForBacker(all, rules, backer("Digital Deluxe (DS3-DD)", ["Dead Sexy #1 Digital PDF (DS1-D)"]))).toEqual(["std", "deluxe", "ds1", "bonus"]);
+    expect(filesForBacker(["std", "deluxe", "ds1"], rules, backer("Cover A (DS3-01)", []))).toEqual([]);
+  });
+
+  it("drops malformed rules read from the database", () => {
+    expect(readFileRules(null)).toEqual([]);
+    expect(readFileRules([{ fileId: "a", items: ["X", 3, ""] }, { fileId: 5 }, "junk"])).toEqual([{ fileId: "a", items: ["X"] }]);
+  });
+});
+
+describe("pledgeUnpaid", () => {
+  it("lets collected, blank and unknown statuses through", () => {
+    expect(pledgeUnpaid("collected")).toBe(false);
+    expect(pledgeUnpaid(null)).toBe(false);
+    expect(pledgeUnpaid("")).toBe(false);
+    expect(pledgeUnpaid("pledged")).toBe(false);
+  });
+  it("blocks pledges Kickstarter never collected", () => {
+    expect(pledgeUnpaid("dropped")).toBe(true);
+    expect(pledgeUnpaid("Errored")).toBe(true);
+    expect(pledgeUnpaid("canceled")).toBe(true);
   });
 });

@@ -347,6 +347,19 @@ model DigitalAccessCode {
   requireBackerNumber Boolean  @default(false)
   qualifyingItems     String[] @default([])
 
+  // One code, different files per backer. [{ fileId, items: string[] }]:
+  // a file with a rule is granted only to backers whose pledge includes one
+  // of its items (same matching as qualifyingItems); a file without a rule
+  // goes to every backer the code accepts. Only consulted when
+  // requireBackerNumber is on. Lets a creator hand every Kickstarter backer
+  // the same code and have each one receive exactly what they pledged for.
+  fileRules Json?
+
+  // "MANUAL" for a code the creator made by hand; "KICKSTARTER_PULL_IN" for
+  // the one the Kickstarter Digital Backer Pull In keeps in step with the
+  // imported backer report (one per campaign).
+  kind String @default("MANUAL")
+
   createdById String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @default(now()) @updatedAt
@@ -354,6 +367,7 @@ model DigitalAccessCode {
   grants DigitalAccessGrant[]
 
   @@index([projectId])
+  @@index([projectId, kind])
 }
 
 // One backer from another platform's backer report (Kickstarter's CSV

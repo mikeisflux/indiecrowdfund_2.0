@@ -1,7 +1,14 @@
 import { randomBytes } from "crypto";
 import { db } from "@/lib/db";
 import { logger } from "@/lib/logger";
-import { backerQualifies, normalizeBackerNumber, type BackerItem } from "@/lib/fulfillment/kickstarter-backer-report";
+import {
+  backerQualifies,
+  filesForBacker,
+  normalizeBackerNumber,
+  readFileRules,
+  type BackerItem,
+  pledgeUnpaid,
+} from "@/lib/fulfillment/kickstarter-backer-report";
 
 const log = logger.child({ module: "digital-access" });
 
@@ -67,6 +74,8 @@ export async function redeemAccessCode(userId: string, rawCode: string, backerNu
   if (row.expiresAt && row.expiresAt.getTime() < Date.now()) return { ok: false, code: "EXPIRED", error: "This code has expired." };
 
   let backerRecordId: string | null = null;
+  // null = every file on the code; an array = only these (per-backer rules).
+  let entitledFileIds: string[] | null = null;
   if (row.requireBackerNumber) {
     const num = normalizeBackerNumber(backerNumber ?? "");
     if (!num) {
@@ -90,6 +99,27 @@ export async function redeemAccessCode(userId: string, rawCode: string, backerNu
         error: `Backer #${backer.backerNumber} has already been used by another IndieCrowdfund account. If that wasn't you, contact the creator.`,
       };
     }
+    // Backer numbers are small and sequential, so the code is the only real
+    // secret. One number per account per campaign keeps someone who has the
+    // code from trying other people's numbers to collect a better pledge.
+    const alreadyHolds = await db.externalBackerRecord.findFirst({
+      where: { projectId: row.projectId, claimedByUserId: userId, id: { not: backer.id } },
+      select: { backerNumber: true },
+    });
+    if (alreadyHolds) {
+      return {
+        ok: false,
+        code: "BACKER_CLAIMED",
+        error: `This account already redeemed with backer #${alreadyHolds.backerNumber} on this campaign, and each account can use one backer number. If you backed twice on Kickstarter, contact the creator.`,
+      };
+    }
+    if (pledgeUnpaid(backer.pledgedStatus)) {
+      return {
+        ok: false,
+        code: "BACKER_NOT_ELIGIBLE",
+        error: `Kickstarter shows the pledge for backer #${backer.backerNumber} as "${backer.pledgedStatus}", so it wasn't collected. If you have since paid, contact the creator.`,
+      };
+    }
     const items = Array.isArray(backer.items) ? (backer.items as unknown as BackerItem[]) : [];
     if (!backerQualifies({ rewardTitle: backer.rewardTitle, items }, row.qualifyingItems)) {
       return {
@@ -99,10 +129,23 @@ export async function redeemAccessCode(userId: string, rawCode: string, backerNu
       };
     }
     backerRecordId = backer.id;
+    // One code, different files per backer: keep only the files this
+    // backer's pledge covers.
+    const rules = readFileRules(row.fileRules);
+    if (rules.length > 0) {
+      entitledFileIds = filesForBacker(row.digitalFileIds, rules, { rewardTitle: backer.rewardTitle, items });
+      if (entitledFileIds.length === 0) {
+        return {
+          ok: false,
+          code: "BACKER_NOT_ELIGIBLE",
+          error: `We found backer #${backer.backerNumber}, but that Kickstarter pledge doesn't include any of the digital items this code unlocks. If you think that's wrong, contact the creator with the email you used on Kickstarter.`,
+        };
+      }
+    }
   }
 
   const files = await db.digitalFile.findMany({
-    where: { id: { in: row.digitalFileIds }, projectId: row.projectId, uploadStatus: "READY", replacesFileId: null },
+    where: { id: { in: entitledFileIds ?? row.digitalFileIds }, projectId: row.projectId, uploadStatus: "READY", replacesFileId: null },
     select: { id: true, name: true },
   });
   if (files.length === 0) return { ok: false, code: "NO_FILES", error: "This code has no files attached yet. Ask the creator to check it." };

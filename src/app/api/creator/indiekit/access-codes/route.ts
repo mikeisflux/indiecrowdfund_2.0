@@ -5,6 +5,7 @@ import { db } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { formatError } from "@/lib/errors";
 import { generateAccessCode, normalizeAccessCode } from "@/lib/digital-access";
+import { readFileRules } from "@/lib/fulfillment/kickstarter-backer-report";
 
 const log = logger.child({ module: "indiekit-access-codes" });
 
@@ -38,6 +39,8 @@ function serialize(c: {
   redemptionCount: number;
   requireBackerNumber: boolean;
   qualifyingItems: string[];
+  fileRules?: unknown;
+  kind?: string;
   createdAt: Date;
 }, fileNames: Map<string, string>) {
   return {
@@ -52,8 +55,28 @@ function serialize(c: {
     redemptionCount: c.redemptionCount,
     requireBackerNumber: c.requireBackerNumber,
     qualifyingItems: c.qualifyingItems,
+    fileRules: readFileRules(c.fileRules),
+    kind: c.kind ?? "MANUAL",
     createdAt: c.createdAt.toISOString(),
   };
+}
+
+/** Keep rules for files the code unlocks, de-duplicated, empty rules dropped. */
+function cleanFileRules(
+  rules: { fileId: string; items: string[] }[] | undefined,
+  fileIds: string[] | undefined
+): { fileId: string; items: string[] }[] | undefined {
+  if (!rules) return undefined;
+  const allowed = fileIds ? new Set(fileIds) : null;
+  const seen = new Set<string>();
+  const out: { fileId: string; items: string[] }[] = [];
+  for (const r of rules) {
+    if (seen.has(r.fileId) || (allowed && !allowed.has(r.fileId))) continue;
+    seen.add(r.fileId);
+    const items = [...new Set(r.items.map((i) => i.trim()).filter(Boolean))];
+    if (items.length > 0) out.push({ fileId: r.fileId, items });
+  }
+  return out;
 }
 
 async function fileNameMap(projectId: string): Promise<Map<string, string>> {
@@ -89,6 +112,10 @@ const createSchema = z.object({
   expiresAt: z.string().datetime().nullable().optional(),
   requireBackerNumber: z.boolean().optional(),
   qualifyingItems: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
+  fileRules: z
+    .array(z.object({ fileId: z.string().min(1), items: z.array(z.string().trim().min(1).max(120)).max(50) }))
+    .max(50)
+    .optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -99,7 +126,7 @@ export async function POST(req: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json({ error: parsed.error.issues[0]?.message || "Invalid request" }, { status: 400 });
     }
-    const { projectId, name, digitalFileIds, maxRedemptions, expiresAt, requireBackerNumber, qualifyingItems } = parsed.data;
+    const { projectId, name, digitalFileIds, maxRedemptions, expiresAt, requireBackerNumber, qualifyingItems, fileRules } = parsed.data;
     const project = await authorizedProject(session.user.id, projectId);
     if (!project) return NextResponse.json({ error: "Project not found or access denied" }, { status: 404 });
 
@@ -135,6 +162,11 @@ export async function POST(req: NextRequest) {
         expiresAt: expiresAt ? new Date(expiresAt) : null,
         requireBackerNumber: requireBackerNumber ?? false,
         qualifyingItems: requireBackerNumber ? [...new Set(qualifyingItems ?? [])] : [],
+        // Rules only mean something with a backer number, and only for
+        // files the code actually unlocks.
+        fileRules: requireBackerNumber
+          ? cleanFileRules(fileRules, digitalFileIds)
+          : undefined,
         createdById: session.user.id,
       },
     });
@@ -156,6 +188,10 @@ const patchSchema = z.object({
   expiresAt: z.string().datetime().nullable().optional(),
   requireBackerNumber: z.boolean().optional(),
   qualifyingItems: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
+  fileRules: z
+    .array(z.object({ fileId: z.string().min(1), items: z.array(z.string().trim().min(1).max(120)).max(50) }))
+    .max(50)
+    .optional(),
 });
 
 export async function PATCH(req: NextRequest) {
@@ -190,6 +226,7 @@ export async function PATCH(req: NextRequest) {
         ...(changes.expiresAt !== undefined ? { expiresAt: changes.expiresAt ? new Date(changes.expiresAt) : null } : {}),
         ...(changes.requireBackerNumber !== undefined ? { requireBackerNumber: changes.requireBackerNumber } : {}),
         ...(changes.qualifyingItems ? { qualifyingItems: [...new Set(changes.qualifyingItems)] } : {}),
+        ...(changes.fileRules ? { fileRules: cleanFileRules(changes.fileRules, changes.digitalFileIds) ?? [] } : {}),
       },
     });
     if (updated.count === 0) return NextResponse.json({ error: "Code not found" }, { status: 404 });

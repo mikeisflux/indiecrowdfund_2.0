@@ -9,13 +9,23 @@ import {
   type BackerItem,
 } from "@/lib/fulfillment/kickstarter-backer-report";
 
+import { z } from "zod";
+import { loadPullInState, syncPullInCode } from "@/lib/fulfillment/backer-pull-in";
+
 const log = logger.child({ module: "indiekit-kickstarter-backers" });
 
 export const dynamic = "force-dynamic";
 
-// Kickstarter backer report for a campaign (IndieKit → Digital Delivery).
-//   GET    ?projectId=&q=      summary (+ up to 50 matching backers when q is set)
-//   POST   multipart { projectId, file }   import/refresh the report (upsert by backer number)
+// Kickstarter Digital Backer Pull In (IndieKit → Digital Delivery).
+//   GET    ?projectId=&q=      summary + pull-in state (files, matching, code),
+//                              and up to 50 matching backers when q is set
+//   POST   multipart { projectId, file }   import/refresh the report (upsert by
+//                              backer number), then create or update the
+//                              campaign's access code from it automatically
+//   PUT    { projectId, rules?, customCode? }  save the creator's edits to the
+//                              matching and/or the code text
+//   PATCH  { projectId, backerId, action: "release" }  free a backer number that
+//                              was redeemed by the wrong account
 //   DELETE ?projectId=         remove every backer nobody has claimed yet
 
 const SOURCE = "KICKSTARTER";
@@ -71,7 +81,7 @@ export async function GET(req: NextRequest) {
     const project = await authorizedProject(session.user.id, projectId);
     if (!project) return NextResponse.json({ error: "Project not found or access denied" }, { status: 404 });
 
-    const base = await summary(projectId);
+    const base = { ...(await summary(projectId)), pullIn: await loadPullInState(projectId) };
     if (!q) return NextResponse.json(base);
 
     const digits = q.replace(/\D/g, "");
@@ -178,16 +188,103 @@ export async function POST(req: NextRequest) {
     }
 
     log.info({ projectId, created, updated, skipped: report.skipped, actorId: session.user.id }, "Kickstarter backer report imported");
+
+    // The automation: match the imported items to the uploaded files and
+    // create (or refresh) the one code backers will redeem. Existing edits
+    // to the matching are kept; only files with no rule yet are filled in.
+    const synced = await syncPullInCode({ projectId, actorId: session.user.id });
     return NextResponse.json({
       success: true,
       created,
       updated,
       skipped: report.skipped,
+      codeCreated: "created" in synced ? synced.created : false,
+      codeError: "error" in synced ? synced.error : null,
       ...(await summary(projectId)),
+      pullIn: await loadPullInState(projectId),
     });
   } catch (err) {
     log.error({ err: formatError(err) }, "kickstarter backers import failed");
     return NextResponse.json({ error: "Import failed. Check the file and try again." }, { status: 500 });
+  }
+}
+
+const putSchema = z.object({
+  projectId: z.string().min(1),
+  rules: z
+    .array(z.object({ fileId: z.string().min(1), items: z.array(z.string().trim().min(1).max(160)).max(80) }))
+    .max(200)
+    .optional(),
+  customCode: z.string().trim().max(40).optional(),
+});
+
+export async function PUT(req: NextRequest) {
+  try {
+    const session = await auth();
+    if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const parsed = putSchema.safeParse(await req.json().catch(() => ({})));
+    if (!parsed.success) {
+      return NextResponse.json({ error: parsed.error.issues[0]?.message || "Invalid request" }, { status: 400 });
+    }
+    const { projectId, rules, customCode } = parsed.data;
+    const project = await authorizedProject(session.user.id, projectId);
+    if (!project) return NextResponse.json({ error: "Project not found or access denied" }, { status: 404 });
+
+    const synced = await syncPullInCode({ projectId, actorId: session.user.id, rules, customCode });
+    if ("error" in synced) return NextResponse.json({ error: synced.error }, { status: 400 });
+    return NextResponse.json({ success: true, ...(await summary(projectId)), pullIn: await loadPullInState(projectId) });
+  } catch (err) {
+    log.error({ err: formatError(err) }, "kickstarter pull-in save failed");
+    return NextResponse.json({ error: "Could not save the matching. Try again." }, { status: 500 });
+  }
+}
+
+const patchSchema = z.object({
+  projectId: z.string().min(1),
+  backerId: z.string().min(1),
+  action: z.literal("release"),
+});
+
+// Free a backer number so the right account can redeem with it. The account
+// that held it loses the files it unlocked through this campaign's
+// backer-number codes; nothing it got any other way is touched.
+export async function PATCH(req: NextRequest) {
+  try {
+    const session = await auth();
+    if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const parsed = patchSchema.safeParse(await req.json().catch(() => ({})));
+    if (!parsed.success) return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+    const { projectId, backerId } = parsed.data;
+    const project = await authorizedProject(session.user.id, projectId);
+    if (!project) return NextResponse.json({ error: "Project not found or access denied" }, { status: 404 });
+
+    const backer = await db.externalBackerRecord.findFirst({
+      where: { id: backerId, projectId, source: SOURCE },
+      select: { id: true, backerNumber: true, claimedByUserId: true },
+    });
+    if (!backer) return NextResponse.json({ error: "Backer not found" }, { status: 404 });
+    if (!backer.claimedByUserId) return NextResponse.json({ error: "That backer number has not been redeemed." }, { status: 400 });
+
+    const previousUserId = backer.claimedByUserId;
+    // Another number this account still holds on the campaign keeps its files.
+    const otherClaims = await db.externalBackerRecord.count({
+      where: { projectId, source: SOURCE, claimedByUserId: previousUserId, id: { not: backer.id } },
+    });
+    let revoked = 0;
+    await db.$transaction(async (tx) => {
+      await tx.externalBackerRecord.update({ where: { id: backer.id }, data: { claimedByUserId: null, claimedAt: null } });
+      if (otherClaims === 0) {
+        const res = await tx.digitalAccessGrant.deleteMany({
+          where: { userId: previousUserId, accessCode: { projectId, requireBackerNumber: true } },
+        });
+        revoked = res.count;
+      }
+    });
+    log.info({ projectId, backerId, previousUserId, revoked, actorId: session.user.id }, "Kickstarter backer number released");
+    return NextResponse.json({ success: true, revoked, ...(await summary(projectId)), pullIn: await loadPullInState(projectId) });
+  } catch (err) {
+    log.error({ err: formatError(err) }, "kickstarter backer release failed");
+    return NextResponse.json({ error: "Could not release that backer number. Try again." }, { status: 500 });
   }
 }
 
@@ -202,7 +299,7 @@ export async function DELETE(req: NextRequest) {
     const res = await db.externalBackerRecord.deleteMany({ where: { projectId, source: SOURCE, claimedByUserId: null } });
     const kept = await db.externalBackerRecord.count({ where: { projectId, source: SOURCE } });
     log.info({ projectId, removed: res.count, kept, actorId: session.user.id }, "Kickstarter backer report cleared");
-    return NextResponse.json({ success: true, removed: res.count, kept, ...(await summary(projectId)) });
+    return NextResponse.json({ success: true, removed: res.count, kept, ...(await summary(projectId)), pullIn: await loadPullInState(projectId) });
   } catch (err) {
     log.error({ err: formatError(err) }, "kickstarter backers clear failed");
     return NextResponse.json({ error: "Could not clear the list" }, { status: 500 });

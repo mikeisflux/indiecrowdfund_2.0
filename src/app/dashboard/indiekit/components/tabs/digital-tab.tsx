@@ -89,6 +89,8 @@ export function DigitalTab({
   const clearCodeForFile = useCallback(() => setCodeForFileId(null), []);
   const [accessCodes, setAccessCodes] = useState<{ id: string; code: string; name: string; isActive: boolean; digitalFileIds: string[] }[]>([]);
   const [backerReport, setBackerReport] = useState<BackerReportSummary | null>(null);
+  const [codesRefresh, setCodesRefresh] = useState(0);
+  const bumpCodes = useCallback(() => setCodesRefresh((n) => n + 1), []);
   const codesForFile = (fileId: string) => accessCodes.filter((c) => c.digitalFileIds.includes(fileId));
 
   const handleBlastNotifications = async () => {
@@ -507,18 +509,22 @@ export function DigitalTab({
         </CardContent>
       </Card>
 
-      {/* Kickstarter backer report: lets codes verify a backer number */}
-      <KickstarterBackersCard projectId={projectId} onSummaryChange={setBackerReport} />
-
-      {/* Access codes for people with no pledge here (Kickstarter backers) */}
-      <AccessCodesCard
-        projectId={projectId}
-        digitalFiles={digitalFiles}
-        createForFileId={codeForFileId}
-        onCreateHandled={clearCodeForFile}
-        onCodesLoaded={setAccessCodes}
-        backerReport={backerReport}
-      />
+      {/* Kickstarter Digital Backer Pull In: import the backer report, and the
+          matching, the access code and the backer instructions follow from it.
+          Every access code for the campaign, automatic or hand-made, lives in
+          this one card. */}
+      <KickstarterBackersCard projectId={projectId} onSummaryChange={setBackerReport} onCodeChange={bumpCodes}>
+        <AccessCodesCard
+          embedded
+          refreshKey={codesRefresh}
+          projectId={projectId}
+          digitalFiles={digitalFiles}
+          createForFileId={codeForFileId}
+          onCreateHandled={clearCodeForFile}
+          onCodesLoaded={setAccessCodes}
+          backerReport={backerReport}
+        />
+      </KickstarterBackersCard>
 
       {/* Uploaded Files */}
       <Card>
