@@ -59,8 +59,12 @@ export function useLiveStream({
   const [isStarting, setIsStarting] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
 
+  // Kept current for the callbacks below. Declared before every other
+  // effect so it has run by the time they call refresh() for a new room.
   const roomIdRef = useRef(roomId);
-  roomIdRef.current = roomId;
+  useEffect(() => {
+    roomIdRef.current = roomId;
+  }, [roomId]);
 
   const refresh = useCallback(async () => {
     const id = roomIdRef.current;

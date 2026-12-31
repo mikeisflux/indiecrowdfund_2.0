@@ -138,6 +138,37 @@ export default function HeroSliderPage() {
   const [previewSlide, setPreviewSlide] = useState<HeroSlide | null>(null);
   const [currentPreviewIndex, setCurrentPreviewIndex] = useState(0);
 
+  // Fetch slides
+  const fetchSlides = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      const response = await fetch("/api/admin/hero-slides");
+      if (response.ok) {
+        const data = await response.json();
+        setSlides(data.slides || []);
+        setStats(data.stats || { total: 0, active: 0, inactive: 0 });
+        setNeedsMigration(false);
+      } else {
+        // Check if it's a database error (table doesn't exist)
+        try {
+          const data = await response.json();
+          if (data.error?.includes("does not exist") || data.error?.includes("relation")) {
+            setNeedsMigration(true);
+          } else {
+            toast.error("Failed to load slides");
+          }
+        } catch {
+          toast.error("Failed to load slides");
+        }
+      }
+    } catch (error) {
+      console.error("Failed to fetch slides:", error);
+      setNeedsMigration(true);
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
   // Run migration to create table and seed default slide
   const runMigration = async () => {
     setIsMigrating(true);
@@ -186,37 +217,6 @@ export default function HeroSliderPage() {
       setIsSeeding(false);
     }
   };
-
-  // Fetch slides
-  const fetchSlides = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      const response = await fetch("/api/admin/hero-slides");
-      if (response.ok) {
-        const data = await response.json();
-        setSlides(data.slides || []);
-        setStats(data.stats || { total: 0, active: 0, inactive: 0 });
-        setNeedsMigration(false);
-      } else {
-        // Check if it's a database error (table doesn't exist)
-        try {
-          const data = await response.json();
-          if (data.error?.includes("does not exist") || data.error?.includes("relation")) {
-            setNeedsMigration(true);
-          } else {
-            toast.error("Failed to load slides");
-          }
-        } catch {
-          toast.error("Failed to load slides");
-        }
-      }
-    } catch (error) {
-      console.error("Failed to fetch slides:", error);
-      setNeedsMigration(true);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
 
   useEffect(() => {
     fetchSlides();

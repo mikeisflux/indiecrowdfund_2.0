@@ -47,6 +47,8 @@ export function BlockEditor({
 }: BlockEditorProps) {
   const [isUploading, setIsUploading] = useState(false);
   const [activeBlockTop, setActiveBlockTop] = useState<number | null>(null);
+  // Measured together with activeBlockTop; decides whether the "+" menu flips up.
+  const [containerHeight, setContainerHeight] = useState(0);
   const [showBlockMenu, setShowBlockMenu] = useState(false);
   const [showTypeDropdown, setShowTypeDropdown] = useState(false);
   const [showImageOptions, setShowImageOptions] = useState(false);
@@ -291,6 +293,7 @@ export function BlockEditor({
         const containerRect = containerRef.current.getBoundingClientRect();
         const blockRect = blockElement.getBoundingClientRect();
         setActiveBlockTop(blockRect.top - containerRect.top);
+        setContainerHeight(containerRef.current.clientHeight);
       } else {
         setActiveBlockTop(null);
       }
@@ -469,7 +472,6 @@ export function BlockEditor({
   // menus + their dropdowns are roughly ~280px tall combined; we
   // use 320px as the flip threshold to leave breathing room.
   const FLIP_THRESHOLD_PX = 320;
-  const containerHeight = containerRef.current?.clientHeight ?? 0;
   const flipMenuUp =
     activeBlockTop !== null &&
     containerHeight > 0 &&

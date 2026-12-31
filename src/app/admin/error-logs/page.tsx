@@ -47,8 +47,11 @@ export default function ErrorLogsPage() {
 
   // ── Auto-refresh ────────────────────────────────────────────────────────────
   const [autoRefresh, setAutoRefresh] = useState(true);
+  // Mirrors the toggle for the polling interval, which outlives a render.
   const autoRefreshRef = useRef(autoRefresh);
-  autoRefreshRef.current = autoRefresh;
+  useEffect(() => {
+    autoRefreshRef.current = autoRefresh;
+  }, [autoRefresh]);
 
   // ── Data fetching ───────────────────────────────────────────────────────────
   const fetchErrors = useCallback(async () => {
