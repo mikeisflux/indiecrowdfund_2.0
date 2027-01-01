@@ -4,6 +4,8 @@ import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { claimRewardSlot, claimAddonSlots, assignBackerNumber } from "@/lib/payments/rewards";
 import { verifyWhopUpchargePayment } from "@/lib/payments/whop";
+import { resolveWhopSavedCard } from "@/lib/payments/whop/saved-cards";
+import { commitWhopPledge } from "@/lib/payments/whop/commit-pledge";
 import { notifyPledgeReceived, notifyProjectFunded } from "@/lib/notifications";
 import { sendPledgeConfirmationEmail, isEmailTypeEnabled } from "@/lib/email";
 import { logger } from "@/lib/logger";
@@ -88,6 +90,49 @@ export async function POST(
         { status: 400 }
       );
     }
+    // All-or-Nothing below goal: the checkout saved a card and charged
+    // nothing, so there is no payment to find. Prove the card was saved
+    // (a succeeded setup intent for THIS checkout, read from Whop, never
+    // taken from the browser) and commit the pledge. It stays PENDING and
+    // is charged by the funded-campaign cron.
+    if (!pledge.chargedImmediately) {
+      if (pledge.confirmationEmailSent && pledge.whopPaymentMethodId) {
+        return NextResponse.json({ success: true, savedCard: true, alreadyCommitted: true });
+      }
+      let lookup;
+      try {
+        const body = (await req.json().catch(() => null)) as { setupIntentId?: unknown } | null;
+        lookup = await resolveWhopSavedCard({
+          checkoutConfigId: pledge.whopCheckoutId,
+          setupIntentId: typeof body?.setupIntentId === "string" ? body.setupIntentId : null,
+          createdAfter: new Date(pledge.createdAt.getTime() - 60 * 60 * 1000),
+        });
+      } catch (err) {
+        whopConfirmLogger.error({ err: String(err), pledgeId }, "Whop setup intent lookup failed");
+        return NextResponse.json(
+          { error: "We could not reach Whop to confirm your card. If you saved it, your pledge will be recorded automatically within a few minutes." },
+          { status: 409 }
+        );
+      }
+      if (lookup.status !== "succeeded") {
+        return NextResponse.json(
+          {
+            error:
+              lookup.status === "canceled"
+                ? "Your card could not be saved. Please try again with a different card."
+                : "Your card has not been confirmed by Whop yet. If you saved it, your pledge will be recorded automatically within a few minutes.",
+          },
+          { status: 409 }
+        );
+      }
+      const commit = await commitWhopPledge({ pledgeId: pledge.id, card: lookup.card, source: "whop-confirm" });
+      if (!commit.ok) {
+        return NextResponse.json({ error: commit.error }, { status: 500 });
+      }
+      whopConfirmLogger.info({ pledgeId, alreadyCommitted: commit.alreadyCommitted }, "Whop saved-card pledge committed");
+      return NextResponse.json({ success: true, savedCard: true, alreadyCommitted: commit.alreadyCommitted });
+    }
+
     const verification = await verifyWhopUpchargePayment(pledge.whopCheckoutId);
     if (!verification.paid) {
       // Unpaid — or Whop was unreachable, which must fail closed the same

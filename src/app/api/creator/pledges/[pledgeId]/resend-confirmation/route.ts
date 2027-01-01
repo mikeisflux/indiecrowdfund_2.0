@@ -46,6 +46,7 @@ export async function POST(
         chargedImmediately: true,
         stripePaymentMethodId: true,
         divinityCoinPaymentMethodId: true,
+        whopPaymentMethodId: true,
         user: { select: { email: true } },
         project: {
           select: {
@@ -84,7 +85,8 @@ export async function POST(
     if (
       pledge.status !== "COMPLETED" &&
       !pledge.stripePaymentMethodId &&
-      !pledge.divinityCoinPaymentMethodId
+      !pledge.divinityCoinPaymentMethodId &&
+      !pledge.whopPaymentMethodId
     ) {
       return NextResponse.json(
         {

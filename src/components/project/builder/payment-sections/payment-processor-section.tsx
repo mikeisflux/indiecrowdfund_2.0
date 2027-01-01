@@ -37,12 +37,18 @@ export function PaymentProcessorSection({
   // campaign is charged through Whop at Whop's rate. Show that, not the
   // Divinity Payments figures.
   const [whopRouting, setWhopRouting] = useState(false);
+  // Whop can save a card and charge it when the campaign funds, which is
+  // what an All-or-Nothing campaign needs. Until the server says so, keep
+  // Whop unavailable for All-or-Nothing.
+  const [whopSavesCards, setWhopSavesCards] = useState(false);
   useEffect(() => {
     let cancelled = false;
     fetch("/api/payments/routing")
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (!cancelled && data?.whopRouting) setWhopRouting(true);
+        if (cancelled) return;
+        if (data?.whopRouting) setWhopRouting(true);
+        if (data?.whopSavesCards) setWhopSavesCards(true);
       })
       .catch(() => {});
     return () => {
@@ -50,6 +56,7 @@ export function PaymentProcessorSection({
     };
   }, []);
   const routedToWhop = whopRouting && payment.paymentProcessor === "DIVINITYCOIN";
+  const whopBlocked = campaignType === "ALL_OR_NOTHING" && !whopSavesCards;
 
   return (
     <div className="space-y-4">
@@ -90,7 +97,9 @@ export function PaymentProcessorSection({
             applies to them: 3.5% + $0.37 per transaction, plus the 3% grant administration fee. Nothing changes
             for you or your backers apart from the fee, and your payout bank details stay the same.
             {campaignType === "ALL_OR_NOTHING" &&
-              " All-or-Nothing pledges made before your goal is reached still save the backer's card through Divinity Payments and are charged there once you fund."}
+              (whopSavesCards
+                ? " Your campaign still works as All-or-Nothing: until your goal is reached, backers save their card and are not charged. Their cards are charged once you fund."
+                : " All-or-Nothing pledges made before your goal is reached still save the backer's card through Divinity Payments and are charged there once you fund.")}
           </AlertDescription>
         </Alert>
       )}
@@ -141,8 +150,8 @@ export function PaymentProcessorSection({
         <Card
           className={`cursor-pointer transition-all ${
             payment.paymentProcessor === "WHOP" ? "border-2 border-primary" : "border"
-          } ${campaignType === "ALL_OR_NOTHING" || isLaunched ? "opacity-50 cursor-not-allowed" : ""}`}
-          onClick={() => campaignType === "KEEP_IT_ALL" && !isLaunched && updatePayment({ paymentProcessor: "WHOP" })}
+          } ${whopBlocked || isLaunched ? "opacity-50 cursor-not-allowed" : ""}`}
+          onClick={() => !whopBlocked && !isLaunched && updatePayment({ paymentProcessor: "WHOP" })}
         >
           <CardHeader className="pb-2">
             <div className="flex items-center justify-between">
@@ -151,7 +160,7 @@ export function PaymentProcessorSection({
                   <ShoppingBag className="h-5 w-5 text-white" />
                 </div>
                 Whop
-                {campaignType === "ALL_OR_NOTHING" ? (
+                {whopBlocked ? (
                   <Badge variant="outline" className="ml-2 text-amber-600 border-amber-400">Keep It All only</Badge>
                 ) : (
                   <Badge variant="secondary" className="ml-2">Available</Badge>
@@ -162,9 +171,11 @@ export function PaymentProcessorSection({
               )}
             </div>
             <CardDescription>
-              {campaignType === "ALL_OR_NOTHING"
+              {whopBlocked
                 ? "Not available for All or Nothing campaigns"
-                : "Embedded checkout via Whop — supports all content types"}
+                : campaignType === "ALL_OR_NOTHING"
+                  ? "Embedded checkout via Whop. Backers save a card and are charged only if you reach your goal"
+                  : "Embedded checkout via Whop — supports all content types"}
             </CardDescription>
           </CardHeader>
           <CardContent>

@@ -62,6 +62,12 @@ export async function GET(req: NextRequest) {
             confirmationEmailSent: true,
             NOT: { divinityCoinPaymentMethodId: null },
           },
+          // The same saved-card pledge, with the card held at Whop.
+          {
+            status: "PENDING",
+            confirmationEmailSent: true,
+            NOT: { whopPaymentMethodId: null },
+          },
         ],
       },
       include: {

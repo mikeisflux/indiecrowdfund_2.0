@@ -7,6 +7,10 @@ import { claimRewardSlot, claimAddonSlots, assignBackerNumber } from "@/lib/paym
 import { notifyPledgeReceived, notifyProjectFunded } from "@/lib/notifications";
 import { logger } from "@/lib/logger";
 import { confirmBalancePayment } from "@/lib/indiekit/balance-confirm";
+import { getIndiekitSettings } from "@/lib/indiekit-settings";
+import { savedCardFromSetupIntent } from "@/lib/payments/whop/saved-cards";
+import { commitWhopPledge } from "@/lib/payments/whop/commit-pledge";
+import { completeWhopSavedPledge, recordWhopChargeDecline, applyWhopCardUpdate } from "@/lib/payments/whop/charge-pledge";
 
 const whopWebhookLogger = logger.child({ module: "whop-webhook" });
 
@@ -133,6 +137,20 @@ export async function POST(req: NextRequest) {
 
         if (!pledge) break;
 
+        // The off-session charge of an All-or-Nothing pledge's saved card.
+        // The pledge was counted when the card was saved, so none of the
+        // new-pledge bookkeeping below applies: just complete it. The cron
+        // usually has already; this covers a charge that settled later or
+        // whose answer the cron never received.
+        if (metadata?.type === "pledge_charge") {
+          const paymentId = data?.id as string | undefined;
+          if (paymentId) {
+            const done = await completeWhopSavedPledge(pledgeId, paymentId, "whop-webhook");
+            whopWebhookLogger.info({ pledgeId, paymentId, completed: done }, "Whop saved-card charge succeeded");
+          }
+          break;
+        }
+
         // An upcharge (add-ons, an upgrade, a balance or shipping payment)
         // is extra money on an order that already exists. It is NOT the
         // order's checkout payment, so it must not be stamped as
@@ -249,6 +267,28 @@ export async function POST(req: NextRequest) {
         // A declined add-on or balance payment leaves the order as it was.
         if (metadata?.type === "upcharge") {
           whopWebhookLogger.info({ pledgeId }, "Whop upcharge payment failed; pledge unchanged");
+          break;
+        }
+
+        // A declined saved-card charge is not the end of the pledge: the
+        // cron retries it on a backoff. The cron records the declines it
+        // is told about directly; act here only for a charge Whop had
+        // accepted as pending (the pledge still holds that payment id and
+        // the claim), so one decline is never counted twice.
+        if (metadata?.type === "pledge_charge") {
+          const paymentId = data?.id as string | undefined;
+          const held = await db.pledge.findFirst({
+            where: { id: pledgeId, deletedAt: null },
+            select: { status: true, chargedImmediately: true, whopPaymentId: true, projectId: true },
+          });
+          if (held && paymentId && held.status === "PENDING" && held.chargedImmediately && held.whopPaymentId === paymentId) {
+            const autoRetry = (await getIndiekitSettings(held.projectId)).payments.autoRetry;
+            const reason = (data?.failure_message as string | undefined) || "Card charge failed";
+            const r = await recordWhopChargeDecline(pledgeId, reason, { autoRetry });
+            whopWebhookLogger.info({ pledgeId, paymentId, terminal: r.terminal }, "Whop saved-card charge failed");
+          } else {
+            whopWebhookLogger.info({ pledgeId, paymentId }, "Whop saved-card charge failure already recorded");
+          }
           break;
         }
 
@@ -457,8 +497,63 @@ export async function POST(req: NextRequest) {
         break;
       }
 
+      case "setup_intent.succeeded":
+      case "setup_intent_succeeded": {
+        // A card was saved. For an All-or-Nothing pledge this is the
+        // commit: the browser normally does it on return, and this covers
+        // a backer who closed the tab after saving the card.
+        const data = event.data;
+        const metadata = data?.metadata as Record<string, string> | undefined;
+        const checkoutId = (data?.checkout_configuration as { id?: string } | null | undefined)?.id;
+        const card = savedCardFromSetupIntent(data as Parameters<typeof savedCardFromSetupIntent>[0]);
+        if (!card) {
+          whopWebhookLogger.warn({ eventType, setupIntentId: data?.id }, "Whop setup intent succeeded without a usable card");
+          break;
+        }
+        // Find the pledge by the checkout it was opened for; fall back to
+        // the metadata the checkout was created with.
+        const setupPledge =
+          (checkoutId
+            ? await db.pledge.findFirst({
+                where: { whopCheckoutId: checkoutId, deletedAt: null },
+                select: { id: true, status: true, paymentProcessor: true, chargedImmediately: true, whopCheckoutId: true },
+              })
+            : null) ??
+          (metadata?.pledgeId && (metadata.type === "pledge_setup" || metadata.type === "pledge_card_update")
+            ? await db.pledge.findFirst({
+                where: { id: metadata.pledgeId, deletedAt: null },
+                select: { id: true, status: true, paymentProcessor: true, chargedImmediately: true, whopCheckoutId: true },
+              })
+            : null);
+        if (!setupPledge) {
+          whopWebhookLogger.info({ checkoutId, setupIntentId: card.setupIntentId }, "Whop setup intent is not for a pledge");
+          break;
+        }
+        if (metadata?.type === "pledge_card_update") {
+          const r = await applyWhopCardUpdate({ pledgeId: setupPledge.id, card, source: "whop-webhook" });
+          whopWebhookLogger.info({ pledgeId: setupPledge.id, ...r }, "Whop replacement card webhook");
+          break;
+        }
+        if (
+          setupPledge.status !== "PENDING" ||
+          setupPledge.paymentProcessor !== "WHOP" ||
+          setupPledge.chargedImmediately ||
+          (checkoutId && setupPledge.whopCheckoutId && setupPledge.whopCheckoutId !== checkoutId)
+        ) {
+          whopWebhookLogger.info({ pledgeId: setupPledge.id, status: setupPledge.status }, "Whop setup intent ignored: pledge is not waiting for a card");
+          break;
+        }
+        const commit = await commitWhopPledge({ pledgeId: setupPledge.id, card, source: "whop-webhook" });
+        whopWebhookLogger.info(
+          { pledgeId: setupPledge.id, ok: commit.ok, alreadyCommitted: commit.ok ? commit.alreadyCommitted : undefined },
+          "Whop saved-card pledge webhook commit"
+        );
+        break;
+      }
+
+      case "setup_intent.requires_action":
+      case "setup_intent.canceled":
       case "setup_intent_requires_action":
-      case "setup_intent_succeeded":
       case "setup_intent_canceled": {
         whopWebhookLogger.info({ eventType }, `Whop setup intent event: ${eventType}`);
         break;

@@ -1042,6 +1042,8 @@ export async function reconcileMissedPledgeConfirmationEmails(): Promise<{
           // moment the card is saved and should have a confirmation
           // email — catch the ones whose send was missed too.
           { status: "PENDING", NOT: { divinityCoinPaymentMethodId: null } },
+          // Same, with the card saved at Whop.
+          { status: "PENDING", NOT: { whopPaymentMethodId: null } },
         ],
         deletedAt: null,
         createdAt: { gte: windowStart, lte: latestAllowed },

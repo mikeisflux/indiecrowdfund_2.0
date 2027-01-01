@@ -119,13 +119,48 @@ campaign can hold money on two processors. Two rules keep that safe:
 - Payout pages count receipts per processor through
   `src/lib/payouts/processor-split.ts`. A payout page that sums every COMPLETED
   pledge on a project pays creators money that processor does not hold.
-- `WHOP_SUPPORTS_SAVED_CARD` is false: an All-or-Nothing campaign below its
-  goal still saves cards on Divinity Payments. Flip it only when the Whop
-  saved-card flow (setup checkout, off-session charge in
-  `process-funded-campaigns`) exists.
+- `WHOP_SUPPORTS_SAVED_CARD` is true: an All-or-Nothing campaign below its
+  goal saves the backer's card with Whop (a `mode: "setup"` checkout) and
+  charges nothing. The rules of that flow, all in `src/lib/payments/whop/`:
+  - `confirmationEmailSent` means "committed and counted toward the goal";
+    `chargedImmediately: false` means "card saved, not charged yet", and
+    flipping it to true is the claim that stops a second charge. Whop gives
+    us no idempotency key, so never charge without that claim
+    (`chargeWhopSavedPledge` in `charge-pledge.ts`).
+  - An unanswered charge is **not** a decline. It is recorded as uncertain
+    and the next attempt first looks the payment up at Whop. Only a real
+    decline counts toward the five retries.
+  - A backer replaces a declined card at
+    `/dashboard/pledges/[id]?updateCard=1` (`applyWhopCardUpdate`). Never
+    ask for card details anywhere else.
 - The Whop webhook must not treat a `metadata.type === "upcharge"` payment as
   the pledge's checkout payment, and must not mark a pledge REFUNDED for a
   partial refund or a refund of an add-on payment.
+
+### The Whop card form is Whop Elements — not the old embed
+
+`WhopPaymentForm` (`src/app/projects/[vanityname]/[slug]/pledge/components/`)
+mounts `@whop/elements-react` (`Checkout` + `CheckoutElement`) from a
+server-created checkout configuration id (`ch_…`). It is used by the pledge
+page, the top-up dialog, the survey payment step, `/pay/balance/[token]` and
+the update-card dialog.
+
+- Do **not** bring back `@whop/checkout` / `WhopCheckoutEmbed`. Whop stopped
+  serving its address and every checkout answered "This checkout is no longer
+  available".
+- The form has its own Pay button and builds the order once, when it mounts.
+  Give it `key={sessionId}` and create a new checkout to change the amount.
+- A finished checkout comes back two ways and both must stay idempotent: the
+  form's `onComplete`, and a browser return to `/checkout/whop/return`, which
+  confirms and forwards to the starting page with
+  `?whop=success|pending|failed|canceled` (`src/lib/payments/whop/return-url.ts`).
+  A new confirm endpoint has to be added to the allow-list in that file.
+- The confirm endpoints read the payment or saved card from Whop. Never trust
+  an id or a status from the address bar.
+- What a backer is told will appear on their statement depends on who charges
+  the card: ask `descriptorTermsFor` / `pickDescriptorProcessor` in
+  `src/lib/payments/descriptor-ack.ts`. `WHOP_STATEMENT_DESCRIPTOR` there must
+  match the descriptor saved in the Whop dashboard.
 
 ### Card data never touches our servers — NO PAN, NO CVC, EVER
 - Creator chargeback protection cards are saved through the DivinityCoin vault: the browser confirms a SetupIntent with Stripe Elements against DC's publishable key (`src/components/project/builder/payment-sections/chargeback-card-section.tsx`), and we store only the `pm_` token on `CreatorChargebackCard.divinityCoinPaymentMethodId`

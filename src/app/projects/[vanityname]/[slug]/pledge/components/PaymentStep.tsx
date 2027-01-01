@@ -52,8 +52,8 @@ interface PaymentStepProps {
   dcStripePromise: Promise<Stripe | null> | null;
   projectPath: string;
   whopSessionId: string | null;
-  whopPlanId: string | null;
   whopEnvironment: "production" | "sandbox";
+  whopSavesCard?: boolean;
   // Drives Stripe-based forms (DC) — "setup_intent" for AoN-unfunded
   // DC pledges that save the card now and defer the charge to the
   // success cron, "payment_intent" for KIA / already-funded AoN.
@@ -90,8 +90,8 @@ export function PaymentStep({
   dcStripePromise,
   projectPath,
   whopSessionId,
-  whopPlanId,
   whopEnvironment,
+  whopSavesCard = false,
   intentType,
   dcCheckoutUrl,
   dcSessionId,
@@ -241,10 +241,14 @@ export function PaymentStep({
               legacy campaigns that still have it stored. */}
           {project?.paymentProcessor === "WHOP" ? (
             /* Whop Embedded Checkout */
-            whopSessionId && whopPlanId && currentPledgeId ? (
+            whopSessionId && currentPledgeId ? (
+              // A new checkout (a new sessionId) gets a fresh form: Whop
+              // builds the order once, when the form mounts.
               <WhopPaymentForm
+                key={whopSessionId}
                 sessionId={whopSessionId}
-                planId={whopPlanId}
+                returnTo={`${window.location.pathname}?pledgeId=${encodeURIComponent(currentPledgeId)}`}
+                saveCard={whopSavesCard}
                 pledgeId={currentPledgeId}
                 environment={whopEnvironment}
                 agreedToTerms={agreedToTerms}

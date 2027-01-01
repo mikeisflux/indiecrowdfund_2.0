@@ -28,12 +28,14 @@ const log = logger.child({ module: "processor-policy" });
 export type ProcessorName = "STRIPE" | "DIVINITYCOIN" | "PAYPAL" | "PAYPAL_CONNECT" | "WHOP" | "NMI";
 
 /**
- * Whop can save a card now and charge it later (All-or-Nothing below goal).
- * Until that flow is live, an All-or-Nothing campaign that has not reached
- * its goal keeps saving cards through Divinity Payments, because charging a
- * backer before the goal is met would break what the campaign promised.
+ * Whop can save a card now and charge it later, which is what an
+ * All-or-Nothing campaign below its goal needs (setup-mode checkout, then
+ * an off-session charge by the funded-campaign cron; see
+ * whop/saved-cards.ts). With this true, routing sends every new pledge to
+ * Whop. Set it false to keep All-or-Nothing pledges below goal on Divinity
+ * Payments if the Whop saved-card flow has to be taken out of service.
  */
-export const WHOP_SUPPORTS_SAVED_CARD = false;
+export const WHOP_SUPPORTS_SAVED_CARD = true;
 
 export interface CheckoutCampaign {
   paymentProcessor: string | null | undefined;

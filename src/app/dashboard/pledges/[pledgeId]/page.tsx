@@ -2,11 +2,13 @@
 
 import { apiFetch } from "@/lib/fetch-utils";
 import { TopUpDialog } from "./components/TopUpDialog";
+import { UpdateCardDialog } from "./components/UpdateCardDialog";
+import { readWhopOutcome } from "@/lib/payments/whop/return-url";
 import { RewardDetails } from "@/components/rewards/reward-details";
 import { TrackingLink } from "@/components/fulfillment/tracking-link";
 
 import { useState, useEffect } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 import { Button } from "@/components/ui/button";
@@ -113,6 +115,10 @@ interface PledgeDetails {
   status: string;
   createdAt: string;
   backerNumber: number | null;
+  /** The saved card on this pledge can be replaced (All-or-Nothing through Whop). */
+  canUpdateCard?: boolean;
+  /** Why the last charge attempt on the saved card was declined, if it was. */
+  cardDeclineReason?: string | null;
   project: {
     id: string;
     title: string;
@@ -178,6 +184,17 @@ export default function ManagePledgePage() {
   // step; TopUpDialog runs it and calls back once the money is applied.
   const [topUpOpen, setTopUpOpen] = useState(false);
   const [topUpAmount, setTopUpAmount] = useState(0);
+  // Replace the saved card on an All-or-Nothing pledge (Whop). Opened from
+  // the page, or straight from the "payment didn't go through" email.
+  const [updateCardOpen, setUpdateCardOpen] = useState(false);
+  const searchParams = useSearchParams();
+  const wantsCardUpdate = searchParams?.get("updateCard") === "1";
+  // Set by /checkout/whop/return when a Whop checkout needed an off-site
+  // bank step and brought the backer back here.
+  const whopOutcome = searchParams ? readWhopOutcome(searchParams) : null;
+  const whopDidNotFinish = whopOutcome === "failed" || whopOutcome === "canceled";
+  const returnedFromCardSave = searchParams?.get("cardSaved") === "1" && !whopDidNotFinish;
+  const returnedForCard = searchParams?.get("cardSaved") === "1";
   const [refundReason, setRefundReason] = useState("");
   const [refundDialogOpen, setRefundDialogOpen] = useState(false);
 
@@ -210,6 +227,57 @@ export default function ManagePledgePage() {
       fetchPledge();
     }
   }, [pledgeId]);
+
+  const canUpdateCard = !!pledge?.canUpdateCard;
+  useEffect(() => {
+    if (wantsCardUpdate && canUpdateCard) setUpdateCardOpen(true);
+  }, [wantsCardUpdate, canUpdateCard]);
+
+  // Back from a bank verification redirect after saving a new card: apply
+  // it. (The Whop webhook applies it too, so a failure here is not final.)
+  useEffect(() => {
+    if (!returnedFromCardSave || !pledgeId) return;
+    let cancelled = false;
+    apiFetch(`/api/pledges/${pledgeId}/whop-card`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    })
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.ok) {
+          toast.success("Your new card is saved");
+          const refreshed = await fetch(`/api/pledges/${pledgeId}`);
+          const data = refreshed.ok ? await refreshed.json().catch(() => null) : null;
+          if (!cancelled && data?.pledge) setPledge(data.pledge);
+        } else {
+          toast.info("Your card is being confirmed. This page will show it within a few minutes.");
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [returnedFromCardSave, pledgeId]);
+
+  // Back from an off-site bank step on a payment (add-ons, balance) or a
+  // card save that did not finish. A saved card is handled just above.
+  useEffect(() => {
+    if (!whopOutcome) return;
+    if (whopDidNotFinish) {
+      toast.error(
+        returnedForCard
+          ? "Your new card was not saved. Nothing was charged. You can try again."
+          : whopOutcome === "canceled"
+            ? "Checkout was cancelled. Nothing was charged."
+            : "Your payment didn't go through. Nothing was charged. You can try again."
+      );
+      return;
+    }
+    if (returnedForCard) return;
+    if (whopOutcome === "success") toast.success("Payment received. Your pledge has been updated.");
+    else toast.info("Your payment is being confirmed. This page will show it within a few minutes.");
+  }, [whopOutcome, whopDidNotFinish, returnedForCard]);
 
   const handleCancelPledge = async (reason?: string) => {
     setIsProcessing(true);
@@ -1138,6 +1206,36 @@ export default function ManagePledgePage() {
         </Card>
       )}
 
+      {/* Saved card: declined, or simply replaceable before the charge */}
+      {isPending && pledge.canUpdateCard && (
+        pledge.cardDeclineReason ? (
+          <Alert className="mb-6 border-amber-500/50 bg-amber-50/60 dark:bg-amber-950/20">
+            <AlertCircle className="h-4 w-4 text-amber-600" />
+            <AlertTitle>Your card was declined</AlertTitle>
+            <AlertDescription>
+              <p className="mb-3">
+                We could not charge your saved card for this pledge ({pledge.cardDeclineReason}). We will try
+                again automatically, but the quickest fix is to save a different card. Your reward and backer
+                number are kept.
+              </p>
+              <Button size="sm" onClick={() => setUpdateCardOpen(true)}>Update card</Button>
+            </AlertDescription>
+          </Alert>
+        ) : (
+          <p className="mb-6 text-sm text-muted-foreground">
+            Need to use a different card for this pledge?{" "}
+            <button
+              type="button"
+              className="underline underline-offset-2 hover:text-foreground"
+              onClick={() => setUpdateCardOpen(true)}
+            >
+              Change the saved card
+            </button>
+            .
+          </p>
+        )
+      )}
+
       {/* Cancelled or Failed Pledge */}
       {(pledge.status === "CANCELLED" || pledge.status === "FAILED") && (
         <Card className="mb-6">
@@ -1157,7 +1255,10 @@ export default function ManagePledgePage() {
                   <Button>Back This Project Again</Button>
                 </Link>
               )}
-              {pledge.status === "FAILED" && (
+              {pledge.status === "FAILED" && pledge.canUpdateCard && (
+                <Button onClick={() => setUpdateCardOpen(true)}>Update card and restore pledge</Button>
+              )}
+              {pledge.status === "FAILED" && !pledge.canUpdateCard && (
                 <Link href="/dashboard/settings">
                   <Button variant="outline">Update Payment Method</Button>
                 </Link>
@@ -1165,6 +1266,28 @@ export default function ManagePledgePage() {
             </div>
           </CardContent>
         </Card>
+      )}
+
+      {pledge.canUpdateCard && (
+        <UpdateCardDialog
+          pledgeId={pledgeId}
+          amount={Number(pledge.amount)}
+          campaignFunded={
+            pledge.project.status === "FUNDED" || Number(pledge.project.currentAmount) >= Number(pledge.project.goalAmount)
+          }
+          declineReason={pledge.cardDeclineReason ?? null}
+          open={updateCardOpen}
+          onOpenChange={setUpdateCardOpen}
+          onComplete={async () => {
+            setUpdateCardOpen(false);
+            toast.success("Your new card is saved");
+            const refreshed = await fetch(`/api/pledges/${pledgeId}`);
+            if (refreshed.ok) {
+              const refreshedData = await refreshed.json().catch(() => null);
+              if (refreshedData?.pledge) setPledge(refreshedData.pledge);
+            }
+          }}
+        />
       )}
 
       <TopUpDialog

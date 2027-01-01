@@ -26,7 +26,9 @@ export async function getWhopConfig(): Promise<WhopConfig> {
       select: { whopApiKey: true, whopPlanId: true, whopCompanyId: true, whopWebhookSecret: true, whopEnvironment: true },
     });
 
-    const apiKey = settings?.whopApiKey || process.env.WHOP_API_KEY || "";
+    // Stored bare. The SDK adds the "Bearer " scheme itself, so a key pasted
+    // with the scheme in front is stripped rather than sent twice.
+    const apiKey = (settings?.whopApiKey || process.env.WHOP_API_KEY || "").trim().replace(/^Bearer\s+/i, "");
     const planId = settings?.whopPlanId || process.env.WHOP_PLAN_ID || "";
     const companyId = settings?.whopCompanyId || process.env.WHOP_COMPANY_ID || "";
     const webhookSecret = settings?.whopWebhookSecret || process.env.WHOP_WEBHOOK_SECRET || "";
@@ -48,7 +50,11 @@ export async function getWhopConfig(): Promise<WhopConfig> {
 /** Returns an initialized Whop SDK client using the stored API key */
 export async function getWhopClient(): Promise<InstanceType<typeof Whop>> {
   const config = await getWhopConfig();
-  return new Whop({ apiKey: `Bearer ${config.apiKey}` });
+  // The SDK sends `Authorization: Bearer <apiKey>`. This used to pass
+  // `Bearer <key>` as the key, which went out as "Bearer Bearer <key>" and
+  // was rejected: every call made through this helper (refunds) failed
+  // while checkout, which builds its own client, worked.
+  return new Whop({ apiKey: config.apiKey });
 }
 
 export function invalidateWhopConfigCache() {

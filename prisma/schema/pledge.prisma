@@ -64,6 +64,12 @@ model Pledge {
   // Whop fields
   whopCheckoutId String? @unique
   whopPaymentId  String? @unique // Whop payment ID for refunds (from payment.succeeded webhook)
+  // Saved card for an All-or-Nothing pledge (Whop setup-mode checkout).
+  // Tokens only: the payment method and the member it belongs to, which
+  // together are what an off-session charge needs once the campaign funds.
+  whopPaymentMethodId String?
+  whopMemberId        String?
+  whopSetupIntentId   String?
 
   // PaymentCloud (NMI white-label) fields. The Customer Vault token is the
   // stable handle used to charge the saved card on campaign success

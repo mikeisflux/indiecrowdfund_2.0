@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { canReplaceWhopCard } from "@/lib/payments/whop/charge-pledge";
 import { formatError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
 
@@ -225,6 +226,12 @@ export async function GET(
         status: pledge.status,
         createdAt: pledge.createdAt,
         backerNumber: pledge.backerNumber,
+        // A card saved at Whop (All-or-Nothing) can be replaced by the
+        // backer while the pledge is waiting to be charged or after a
+        // decline. lastFailureReason is only sent alongside it.
+        canUpdateCard: canReplaceWhopCard({ ...pledge, projectStatus: pledge.project.status }),
+        cardDeclineReason:
+          pledge.paymentProcessor === "WHOP" && pledge.whopPaymentMethodId ? pledge.lastFailureReason : null,
         project: {
           id: pledge.project.id,
           title: pledge.project.title,

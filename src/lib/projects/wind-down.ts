@@ -140,7 +140,9 @@ export async function windDownProject(input: {
   result.backersEmailed += pending.emailed;
   result.stripeCancelled = (await cancelStripePledges(project.id, reasonText)).count;
   result.paypalCancelled = (await cancelPaypalAuthorizedPledges(project.id, reasonText)).count;
-  result.whopPendingCancelled = (await cancelWhopPledges(project.id, reasonText)).count;
+  const whopPending = await cancelWhopPledges(project.id, reasonText, project.title, projectPath);
+  result.whopPendingCancelled = whopPending.count;
+  result.backersEmailed += whopPending.emailed;
 
   // 3. Charged Whop pledges → refund at Whop, then REFUNDED here. Any that
   //    Whop will not refund stay COMPLETED and are reported for a manual
@@ -487,28 +489,56 @@ export async function cancelPaypalAuthorizedPledges(projectId: string, reasonTex
   return { count };
 }
 
-export async function cancelWhopPledges(projectId: string, reasonText: string): Promise<{ count: number }> {
+export async function cancelWhopPledges(
+  projectId: string,
+  reasonText: string,
+  projectTitle?: string,
+  projectPath?: string
+): Promise<{ count: number; emailed: number }> {
   const pledges = await db.pledge.findMany({
     where: { projectId, paymentProcessor: "WHOP", status: "PENDING", deletedAt: null },
-    select: { id: true, rewardId: true, confirmationEmailSent: true, amount: true },
+    select: {
+      id: true,
+      projectId: true,
+      userId: true,
+      amount: true,
+      rewardId: true,
+      confirmationEmailSent: true,
+      chargedImmediately: true,
+      whopPaymentMethodId: true,
+    },
   });
+  let count = 0;
+  let emailed = 0;
   for (const pledge of pledges) {
+    // A saved card whose charge is in flight (the claim is held) is left
+    // alone: cancelling it would orphan money that is about to arrive. It
+    // completes, and the charged-pledge refund pass picks it up.
+    if (pledge.whopPaymentMethodId && pledge.chargedImmediately) continue;
     try {
-      await db.$transaction(async (tx) => {
-        await tx.pledge.update({ where: { id: pledge.id }, data: { status: "CANCELLED", lastFailureReason: reasonText } });
-        if (pledge.confirmationEmailSent) {
-          await tx.project.update({
-            where: { id: projectId },
-            data: { backerCount: { decrement: 1 }, currentAmount: { decrement: Number(pledge.amount) } },
-          });
-        }
-        if (pledge.rewardId) {
-          await tx.$executeRaw`UPDATE "Reward" SET "quantityClaimed" = GREATEST(0, "quantityClaimed" - 1) WHERE id = ${pledge.rewardId}`;
-        }
+      // Compare-and-set, so a pledge that completes or is charged at the
+      // same moment is not also cancelled and unwound.
+      const cas = await db.pledge.updateMany({
+        where: {
+          id: pledge.id,
+          status: "PENDING",
+          deletedAt: null,
+          ...(pledge.whopPaymentMethodId ? { chargedImmediately: false } : {}),
+        },
+        data: { status: "CANCELLED", lastFailureReason: reasonText },
       });
+      if (cas.count > 0) {
+        await unwindCountedPledge(pledge);
+        count++;
+        // Only a backer whose pledge was real (a saved card, committed)
+        // hears about it; an abandoned checkout was never a pledge.
+        if (projectTitle && projectPath && pledge.confirmationEmailSent) {
+          if (await emailBacker(pledge, projectTitle, false, projectPath)) emailed++;
+        }
+      }
     } catch (err) {
       log.error({ err: String(err), pledgeId: pledge.id }, "Error cancelling Whop pledge");
     }
   }
-  return { count: pledges.length };
+  return { count, emailed };
 }

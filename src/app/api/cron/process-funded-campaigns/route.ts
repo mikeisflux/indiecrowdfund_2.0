@@ -20,6 +20,70 @@ import {
   MAX_DC_RETRIES,
 } from "@/lib/payments/divinitycoin";
 import { distributeReadyFilesForProject } from "@/lib/fulfillment/auto-distribute";
+import { chargeWhopSavedPledge, settleWhopPendingCharge } from "@/lib/payments/whop/charge-pledge";
+
+// Charge all PENDING Whop pledges with a saved card for a project that has
+// hit its goal, and finish any charge Whop accepted earlier but had not
+// settled. The attempt itself (claim, charge, outcome) lives in
+// whop/charge-pledge.ts so Order Lock and the webhook share it.
+async function captureWhopPendingPledges(projectId: string): Promise<{
+  total: number;
+  successful: number;
+  failed: number;
+}> {
+  const result = { total: 0, successful: 0, failed: 0 };
+  const autoRetry = (await getIndiekitSettings(projectId)).payments.autoRetry;
+
+  // 1. Charges Whop accepted but had not settled when we last looked. The
+  //    pledge still holds its claim, so nothing else has charged it. Wait
+  //    ten minutes first: the payment webhook normally finishes these.
+  const unsettled = await db.pledge.findMany({
+    where: {
+      projectId,
+      status: "PENDING",
+      paymentProcessor: "WHOP",
+      chargedImmediately: true,
+      deletedAt: null,
+      NOT: [{ whopPaymentMethodId: null }, { whopPaymentId: null }],
+      updatedAt: { lt: new Date(Date.now() - 10 * 60 * 1000) },
+    },
+    select: { id: true, whopPaymentId: true },
+  });
+  for (const p of unsettled) {
+    if (!p.whopPaymentId) continue;
+    try {
+      const settled = await settleWhopPendingCharge(p.id, p.whopPaymentId, { autoRetry });
+      if (settled === "paid") result.successful++;
+      if (settled === "declined") result.failed++;
+    } catch (err) {
+      cronProcessFundedCampaignsLogger.error({ err: String(err), pledgeId: p.id }, "[Cron] Whop settle error");
+    }
+  }
+
+  // 2. Saved cards that are due: never charged, or past their retry time.
+  const due = await db.pledge.findMany({
+    where: {
+      projectId,
+      status: "PENDING",
+      paymentProcessor: "WHOP",
+      chargedImmediately: false,
+      deletedAt: null,
+      NOT: [{ whopPaymentMethodId: null }, { whopMemberId: null }],
+      OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: new Date() } }],
+    },
+    select: { id: true },
+  });
+  result.total = due.length + unsettled.length;
+  for (const p of due) {
+    const charge = await chargeWhopSavedPledge(p.id, { autoRetry, source: "funded-cron" });
+    if (charge.outcome === "paid") result.successful++;
+    else if (charge.outcome === "declined" || charge.outcome === "unknown") result.failed++;
+    if (charge.outcome !== "paid" && charge.outcome !== "skipped") {
+      cronProcessFundedCampaignsLogger.info({ pledgeId: p.id, outcome: charge.outcome }, "[Cron] Whop saved-card charge not completed");
+    }
+  }
+  return result;
+}
 
 // Charge all PENDING DivinityCoin pledges with a saved card (pm_...)
 // for a project that has hit its goal. CAS-claim chargedImmediately
@@ -390,8 +454,12 @@ export async function GET(req: NextRequest) {
             pledges: {
               where: {
                 status: "PENDING",
-                chargedImmediately: false,
-                NOT: { divinityCoinPaymentMethodId: null },
+                OR: [
+                  { chargedImmediately: false, NOT: { divinityCoinPaymentMethodId: null } },
+                  // A Whop saved card: due, or holding a charge that has
+                  // not settled yet (chargedImmediately is the claim).
+                  { NOT: { whopPaymentMethodId: null } },
+                ],
               },
             },
           },
@@ -415,6 +483,7 @@ export async function GET(req: NextRequest) {
         total: number;
         successful: number;
         failed: number;
+        whop?: { total: number; successful: number; failed: number };
         verifiedStuck?: number;
         verifiedCompleted?: number;
       }[],
@@ -448,6 +517,16 @@ export async function GET(req: NextRequest) {
           return { total: 0, successful: 0, failed: 0 };
         });
 
+        // Charge any PENDING Whop saved cards: All-or-Nothing pledges
+        // taken through Whop save the card at pledge time the same way.
+        const whopResults = await captureWhopPendingPledges(project.id).catch((err) => {
+          cronProcessFundedCampaignsLogger.error(
+            { err: String(err) },
+            `[Cron] Whop capture error for project ${project.id}`
+          );
+          return { total: 0, successful: 0, failed: 0 };
+        });
+
         // Safety net: finish any immediate-charge pledges that charged at
         // checkout but got stuck PENDING because their payment.succeeded
         // webhook was missed or delayed.
@@ -470,14 +549,17 @@ export async function GET(req: NextRequest) {
         results.processed.push({
           projectId: project.id,
           projectTitle: project.title,
-          ...dcResults,
+          total: dcResults.total + whopResults.total,
+          successful: dcResults.successful + whopResults.successful,
+          failed: dcResults.failed + whopResults.failed,
+          whop: whopResults,
           verifiedStuck: dcVerifyResults.checked,
           verifiedCompleted: dcVerifyResults.completed,
         });
 
-        results.totalPledgesProcessed += dcResults.total;
-        results.totalSuccessful += dcResults.successful + dcVerifyResults.completed;
-        results.totalFailed += dcResults.failed;
+        results.totalPledgesProcessed += dcResults.total + whopResults.total;
+        results.totalSuccessful += dcResults.successful + dcVerifyResults.completed + whopResults.successful;
+        results.totalFailed += dcResults.failed + whopResults.failed;
 
         cronProcessFundedCampaignsLogger.info(`[Cron] Processed funded campaign "${project.title}": ${dcResults.successful}/${dcResults.total} saved-card charged, ${dcVerifyResults.completed}/${dcVerifyResults.checked} stuck immediate-charge completed`);
       } catch (error) {

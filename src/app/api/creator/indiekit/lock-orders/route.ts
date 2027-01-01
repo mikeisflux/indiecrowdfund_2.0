@@ -20,6 +20,7 @@ const committedPledgeWhere = {
     { status: "COMPLETED" as const },
     { status: "PENDING" as const, confirmationEmailSent: true },
     { status: "PENDING" as const, NOT: { divinityCoinPaymentMethodId: null } },
+    { status: "PENDING" as const, NOT: { whopPaymentMethodId: null } },
     { status: "PENDING" as const, NOT: { nmiCustomerVaultId: null } },
   ],
 };

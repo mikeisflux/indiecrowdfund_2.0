@@ -301,7 +301,8 @@ export function TopUpDialog({
         {state.kind === "whop" && descriptorAcknowledged && (
           <WhopPaymentForm
             sessionId={state.sessionId}
-            planId={state.planId}
+            key={state.sessionId}
+            returnTo={`/dashboard/pledges/${pledgeId}`}
             pledgeId={pledgeId}
             environment={state.environment}
             agreedToTerms

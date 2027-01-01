@@ -386,6 +386,26 @@ export async function POST(req: NextRequest) {
           );
         }
 
+        // A pledge with a card saved at Whop (taken while payments were
+        // routed there) is a pledge too, even though it is still PENDING.
+        const whopSavedPledge = await db.pledge.findFirst({
+          where: {
+            userId: session.user.id,
+            deletedAt: null,
+            projectId: data.projectId,
+            status: "PENDING",
+            paymentProcessor: "WHOP",
+            OR: [{ confirmationEmailSent: true }, { NOT: { whopPaymentMethodId: null } }],
+          },
+          select: { id: true },
+        });
+        if (whopSavedPledge) {
+          return NextResponse.json(
+            { error: "You have already backed this project. Your card is saved and will be charged if the campaign reaches its goal." },
+            { status: 400 }
+          );
+        }
+
         // Existing PENDING DC pledges for this user/project, newest first.
         const pendingPledges = await db.pledge.findMany({
           where: {
@@ -905,7 +925,13 @@ export async function POST(req: NextRequest) {
       // Whop payment processor
       if (checkoutProcessor === "WHOP") {
         try {
+          // Same rule as the Divinity Payments branch: an All-or-Nothing
+          // campaign below its goal saves the card and charges when it
+          // funds; everything else charges now.
+          const whopSaveCard =
+            project.campaignType !== "KEEP_IT_ALL" && liveRaised < Number(project.goalAmount);
           const result = await createWhopPayment({
+            saveCard: whopSaveCard,
             projectId: data.projectId,
             rewardId: data.rewardId,
             addons: addonsWithQuantity,
@@ -919,10 +945,11 @@ export async function POST(req: NextRequest) {
           metrics.pledgesCreated.inc({ status: "pending", processor: "whop" });
           return NextResponse.json({
             paymentMethod: "WHOP",
-            type: "whop_checkout",
+            // whop_setup: the embed saves a card and charges nothing.
+            type: whopSaveCard ? "whop_setup" : "whop_checkout",
             whopSessionId: result.sessionId,
             pledgeId: result.pledgeId,
-            chargedImmediately: true,
+            chargedImmediately: !whopSaveCard,
           });
         } catch (whopError) {
           pledgeLogger.error({ correlationId, err: whopError instanceof Error ? whopError.message : String(whopError) }, "Whop payment creation error");

@@ -1,5 +1,6 @@
 import Whop from "@whop/sdk";
 import { db } from "@/lib/db";
+import { createWhopSetupCheckout } from "./saved-cards";
 import { getWhopConfig } from "./config";
 import { logger } from "@/lib/logger";
 
@@ -30,6 +31,8 @@ interface CreateWhopPaymentParams {
     country: string;
     phone?: string;
   };
+  /** Save the card and charge later (All-or-Nothing below goal) instead of charging now. */
+  saveCard?: boolean;
 }
 
 /**
@@ -45,6 +48,7 @@ export async function createWhopPayment({
   sourceCampaignId,
   shippingAmount = 0,
   shippingAddress,
+  saveCard = false,
 }: CreateWhopPaymentParams) {
   const config = await getWhopConfig();
 
@@ -88,18 +92,23 @@ export async function createWhopPayment({
     throw new Error("You have already backed this project. Visit your backer dashboard to manage your pledge.");
   }
 
-  // A pledge saved on another processor that is not charged yet (an
-  // All-or-Nothing pledge with a card on file at Divinity Payments) is
-  // still a pledge. Once the campaign crosses its goal new checkouts come
-  // here, and without this the same backer could pledge twice.
+  // A pledge that is not charged yet (an All-or-Nothing pledge with a card
+  // on file) is still a pledge. Without this the same backer could pledge
+  // twice: once with a saved card and again after the campaign funds.
   const committedElsewhere = await db.pledge.findFirst({
     where: {
       userId,
       projectId,
       deletedAt: null,
       status: "PENDING",
-      paymentProcessor: { not: "WHOP" },
-      OR: [{ confirmationEmailSent: true }, { divinityCoinPaymentMethodId: { not: null } }],
+      // Any processor. A PENDING pledge that is committed or has a card on
+      // file is a saved-card pledge waiting for the campaign to fund,
+      // whether the card sits with Divinity Payments or with Whop.
+      OR: [
+        { confirmationEmailSent: true },
+        { divinityCoinPaymentMethodId: { not: null } },
+        { whopPaymentMethodId: { not: null } },
+      ],
     },
     select: { id: true },
   });
@@ -124,6 +133,8 @@ export async function createWhopPayment({
       deletedAt: null,
       confirmationEmailSent: false,
       whopPaymentId: null,
+      // A card was saved but the commit has not landed yet: not abandoned.
+      whopPaymentMethodId: null,
       // A live checkout config means the Whop embed may be open right
       // now. Only reap it once it's stale by age (well past Whop's
       // session lifetime) — the createdAt bound below.
@@ -149,7 +160,9 @@ export async function createWhopPayment({
       shippingAmount,
       paymentProcessor: "WHOP",
       status: "PENDING",
-      chargedImmediately: true,
+      // false = All-or-Nothing below goal: the card is saved now and
+      // charged by the funded-campaign cron.
+      chargedImmediately: !saveCard,
       shippingAddress: shippingAddress
         ? (shippingAddress as unknown as Record<string, unknown>)
         : undefined,
@@ -168,25 +181,39 @@ export async function createWhopPayment({
     });
   }
 
-  // Create Whop checkout configuration
-  const client = new Whop({ apiKey: config.apiKey });
+  // Create the Whop checkout. Setup mode saves the card and charges
+  // nothing; payment mode charges the pledge amount now.
+  let sessionId: string;
+  try {
+    if (saveCard) {
+      sessionId = (await createWhopSetupCheckout({ pledgeId: pledge.id, projectId, userId })).sessionId;
+    } else {
+      const client = new Whop({ apiKey: config.apiKey });
+      const checkoutConfig = await client.checkoutConfigurations.create({
+        plan: {
+          company_id: config.companyId,
+          currency: "usd",
+          initial_price: amount,
+          plan_type: "one_time",
+          release_method: "buy_now",
+        },
+        metadata: {
+          pledgeId: pledge.id,
+          projectId,
+          userId,
+        },
+      });
+      sessionId = checkoutConfig.id;
+    }
+  } catch (err) {
+    // No checkout means the backer has nothing to pay with: remove the
+    // cart so it does not linger as a pledge that can never be completed.
+    await db.pledgeAddon.deleteMany({ where: { pledgeId: pledge.id } }).catch(() => {});
+    await db.pledge.deleteMany({ where: { id: pledge.id, confirmationEmailSent: false } }).catch(() => {});
+    throw err;
+  }
 
-  const checkoutConfig = await client.checkoutConfigurations.create({
-    plan: {
-      company_id: config.companyId,
-      currency: "usd",
-      initial_price: amount,
-      plan_type: "one_time",
-      release_method: "buy_now",
-    },
-    metadata: {
-      pledgeId: pledge.id,
-      projectId,
-      userId,
-    },
-  });
 
-  const sessionId = checkoutConfig.id;
 
   // Save Whop session ID to pledge. updateMany guards against a
   // concurrent soft-delete between pledge.create above and this stamp.
@@ -200,5 +227,6 @@ export async function createWhopPayment({
   return {
     sessionId,
     pledgeId: pledge.id,
+    savedCard: saveCard,
   };
 }

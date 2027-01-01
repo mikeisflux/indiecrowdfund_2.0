@@ -104,6 +104,8 @@ export async function POST(req: NextRequest) {
           { status: "COMPLETED" },
           { NOT: { stripePaymentMethodId: null } },
           { NOT: { divinityCoinPaymentMethodId: null } },
+          // Saved card held at Whop (All-or-Nothing through Whop).
+          { NOT: { whopPaymentMethodId: null } },
         ],
       },
       select: {

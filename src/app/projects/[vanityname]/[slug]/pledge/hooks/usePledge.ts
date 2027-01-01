@@ -1,5 +1,6 @@
 "use client";
 
+import { readWhopOutcome } from "@/lib/payments/whop/return-url";
 import { apiFetch } from "@/lib/fetch-utils";
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useSearchParams, useParams, useRouter } from "next/navigation";
@@ -44,6 +45,10 @@ export function usePledge() {
   // (+receiptId). After a full-page redirect (3DS, mobile) the wizard
   // remounts on the reward picker, so the WhopPaymentForm effect that
   // handles this never mounts — the return has to be handled here.
+  // Current Whop form: /checkout/whop/return has already confirmed with
+  // our server and forwards here with ?whop=<outcome>&pledgeId=…
+  const whopOutcomeParam = searchParams ? readWhopOutcome(searchParams) : null;
+  // Older Whop embed (kept for links already in flight).
   const whopStatusParam = searchParams?.get("status") ?? null;
   const whopReceiptParam = searchParams?.get("receiptId") ?? null;
 
@@ -98,6 +103,8 @@ export function usePledge() {
   // Whop state
   const [whopSessionId, setWhopSessionId] = useState<string | null>(null);
   const [whopPlanId, setWhopPlanId] = useState<string | null>(null);
+  // True when the Whop checkout only saves a card (All-or-Nothing below goal).
+  const [whopSavesCard, setWhopSavesCard] = useState(false);
   const [whopEnvironment, setWhopEnvironment] = useState<"production" | "sandbox">("production");
   // DivinityCoin white-label hosted checkout state (Phase 2+,
   // server-gated by DIVINITYCOIN_HOSTED_CHECKOUT). When set, the
@@ -176,6 +183,21 @@ export function usePledge() {
   // Handle success redirect
   useEffect(() => {
     async function handleSuccessRedirect() {
+      if (whopOutcomeParam && pledgeIdParam) {
+        // "pending" = paid or saved at Whop, our confirm not in yet; the
+        // signature-verified webhook completes it within moments. Still a
+        // success from the backer's point of view.
+        if (whopOutcomeParam === "success" || whopOutcomeParam === "pending") {
+          setStep("success");
+          return;
+        }
+        setPaymentError(
+          (whopOutcomeParam === "canceled" ? "Checkout was cancelled." : "Your payment didn't go through.") +
+            " Your card was not charged. Pick your reward again to retry."
+        );
+        setStep("rewards");
+        return;
+      }
       if (whopStatusParam === "success" && pledgeIdParam) {
         try {
           const res = await apiFetch(`/api/whop/confirm/${pledgeIdParam}`, {
@@ -252,7 +274,7 @@ export function usePledge() {
       }
     }
     handleSuccessRedirect();
-  }, [successParam, pledgeIdParam, setupIntentParam, dcSessionIdParam, whopStatusParam, whopReceiptParam]);
+  }, [successParam, pledgeIdParam, setupIntentParam, dcSessionIdParam, whopStatusParam, whopReceiptParam, whopOutcomeParam]);
 
   // Initialize Stripe - DISABLED: Replaced by PayPal
   // useEffect(() => {
@@ -345,6 +367,7 @@ export function usePledge() {
     setDcSessionId(null);
     setClientSecret(null);
     setWhopSessionId(null);
+    setWhopSavesCard(false);
     setWhopPlanId(null);
     setPaypalOrderId(null);
     setCurrentPledgeId(null);
@@ -487,6 +510,9 @@ export function usePledge() {
       } else if (result.whopSessionId) {
         // Whop flow: use sessionId for embedded checkout
         setWhopSessionId(result.whopSessionId);
+        const savesCard = result.type === "whop_setup";
+        setWhopSavesCard(savesCard);
+        setIntentType(savesCard ? "setup_intent" : "payment_intent");
         // The server decides the processor when the pledge is created. If
         // payment routing changed after this page loaded, follow the
         // server so the matching payment form is shown.
@@ -749,6 +775,10 @@ export function usePledge() {
           await confirmPayment(currentPledgeId, false, true);
         } else if (isAddItemsMode) {
           await confirmPayment(currentPledgeId, true);
+        } else if (whopSavesCard && whopSessionId) {
+          // Whop save-card flow: WhopPaymentForm already committed the
+          // pledge through /api/whop/confirm. Nothing was charged, so
+          // there is no payment for /confirm to close out.
         } else if (intentType === "setup_intent" && clientSecret) {
           // DivinityCoin AoN saved-card flow: StripePaymentForm has
           // already POSTed to /confirm-dc-setup, which commits the
@@ -793,7 +823,7 @@ export function usePledge() {
     // PayPal
     paypalOrderId, paypalClientId, paypalMode, paypalConnectMerchantId,
     // Whop
-    whopSessionId, whopPlanId, whopEnvironment,
+    whopSessionId, whopPlanId, whopEnvironment, whopSavesCard,
     // DivinityCoin white-label hosted checkout (iframe on this page)
     dcCheckoutUrl, dcSessionId, dcCheckoutSurface,
     // Totals

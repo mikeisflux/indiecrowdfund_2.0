@@ -48,6 +48,11 @@ export interface CommitDcPledgeInput {
   // "confirm-dc-checkout" | "checkout-webhook"). Helps tag which path
   // won the CAS race when both fire.
   source?: string;
+  // The card was saved on Whop, not Divinity Payments. Commit
+  // bookkeeping (counters, slots, backer number, email) is the same for
+  // both; only the tokens stored on the pledge differ. Use
+  // commitWhopPledge rather than passing this directly.
+  whop?: { paymentMethodId: string; memberId: string; setupIntentId: string | null };
 }
 
 export interface CommitDcPledgeResult {
@@ -61,7 +66,7 @@ export interface CommitDcPledgeResult {
 export async function commitDcPledge(
   input: CommitDcPledgeInput
 ): Promise<{ ok: false; error: string } | CommitDcPledgeResult> {
-  const { pledgeId, paymentMethodId, setupIntentId, source = "unknown" } = input;
+  const { pledgeId, paymentMethodId, setupIntentId, source = "unknown", whop } = input;
 
   const pledge = await db.pledge.findFirst({
     where: { id: pledgeId, deletedAt: null },
@@ -102,6 +107,22 @@ export async function commitDcPledge(
   // commit bookkeeping below is keyed on confirmationEmailSent, not
   // the card, so a pledge with a card on file but the flag still
   // false self-heals on the next call.
+  if (whop && (pledge.whopPaymentMethodId !== whop.paymentMethodId || pledge.whopMemberId !== whop.memberId)) {
+    const stamped = await db.pledge.updateMany({
+      where: { id: pledge.id, deletedAt: null },
+      data: {
+        whopPaymentMethodId: whop.paymentMethodId,
+        whopMemberId: whop.memberId,
+        ...(whop.setupIntentId ? { whopSetupIntentId: whop.setupIntentId } : {}),
+      },
+    });
+    if (stamped.count === 0) {
+      log.warn({ pledgeId: pledge.id, source }, "[commitPledge] Pledge soft-deleted before the Whop card could be stored");
+      return { ok: false, error: "Pledge no longer exists" };
+    }
+    log.info({ pledgeId: pledge.id, source }, "[commitPledge] Whop saved card stored on pledge");
+  }
+
   const effectiveSetupIntentId = setupIntentId || pledge.divinityCoinSetupIntentId || null;
   if (
     (paymentMethodId && pledge.divinityCoinPaymentMethodId !== paymentMethodId) ||

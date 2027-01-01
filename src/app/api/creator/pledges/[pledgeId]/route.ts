@@ -580,6 +580,7 @@ export async function DELETE(
         divinityCoinPaymentId: true,
         stripePaymentMethodId: true,
         whopPaymentId: true,
+        whopPaymentMethodId: true,
         paypalOrderId: true,
         _count: { select: { divinityCoinTransactions: true } },
       },
@@ -591,6 +592,7 @@ export async function DELETE(
         evidence.divinityCoinPaymentId ||
         evidence.stripePaymentMethodId ||
         evidence.whopPaymentId ||
+        evidence.whopPaymentMethodId ||
         evidence.paypalOrderId ||
         evidence._count.divinityCoinTransactions > 0)
     ) {

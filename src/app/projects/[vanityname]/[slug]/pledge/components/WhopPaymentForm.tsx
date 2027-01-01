@@ -1,21 +1,50 @@
 "use client";
 
-import { forwardRef, useEffect, useRef, useState } from "react";
-import { Loader2, AlertCircle, ShoppingBag } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSession } from "@/components/providers/auth-provider";
+import { useTheme } from "next-themes";
+import { Loader2, AlertCircle } from "lucide-react";
+import { loadWhop } from "@whop/elements";
+import {
+  WhopElements,
+  Checkout,
+  CheckoutElement,
+  type CheckoutPaymentCompletion,
+  type CheckoutSetupCompletion,
+  type CheckoutWaitlistCompletion,
+} from "@whop/elements-react";
 import { Button } from "@/components/ui/button";
 import { apiFetch } from "@/lib/fetch-utils";
+import { buildWhopReturnUrl } from "@/lib/payments/whop/return-url";
 
-interface WhopCheckoutEmbedControls {
-  submit: (opts?: unknown) => Promise<void>;
-  getEmail: (timeout?: number) => Promise<string>;
-  setEmail: (email: string, timeout?: number) => Promise<void>;
-  setAddress: (address: unknown, timeout?: number) => Promise<void>;
-  getAddress: (timeout?: number) => Promise<{ address: unknown; isComplete: boolean }>;
-}
-
+/**
+ * The Whop card form, shown inside our own page.
+ *
+ * This is Whop Elements (`@whop/elements-react`). It replaced the older
+ * `@whop/checkout` embed, whose address (whop.com/embedded/checkout/…)
+ * Whop stopped serving: every checkout there answered "This checkout is
+ * no longer available", for every backer. Do not go back to it.
+ *
+ * How it works:
+ *  - Our server creates a Whop checkout configuration (`ch_…`) that holds
+ *    the amount and the pledge id. That id is `sessionId` here.
+ *  - The form collects the card and owns its own Pay button. Card details
+ *    go straight to Whop and never reach this site.
+ *  - When the checkout finishes, `onComplete` fires and we ask our server
+ *    to confirm. The server reads the result from Whop itself; nothing
+ *    the browser says is trusted. The Whop webhook does the same job, so
+ *    a closed tab still completes the pledge.
+ *  - If the bank needs an off-site step (3-D Secure), Whop brings the
+ *    backer back to /checkout/whop/return, which confirms and forwards to
+ *    `returnTo` with `?whop=success|pending|failed|canceled`.
+ *
+ * Whop builds the checkout from these values once, when the form mounts.
+ * Changing a prop afterwards does not change the order: mount a new form
+ * (a new `sessionId`) instead.
+ */
 interface WhopPaymentFormProps {
+  /** The Whop checkout configuration id (`ch_…`) our server created. */
   sessionId: string;
-  planId: string;
   pledgeId: string;
   environment: "production" | "sandbox";
   agreedToTerms: boolean;
@@ -25,21 +54,38 @@ interface WhopPaymentFormProps {
   onError: (message: string) => void;
   total: number;
   // Override the post-checkout confirm endpoint. Defaults to the
-  // original-pledge confirm (/api/whop/confirm/[pledgeId]). The
-  // survey upcharge flow passes /api/pledges/[id]/confirm-add-items
-  // so the same component drives both pledge creation and add-on
-  // upcharges.
+  // original-pledge confirm (/api/whop/confirm/[pledgeId]). Add-on,
+  // balance and card-replacement flows pass their own.
   confirmUrl?: string;
-  // Where Whop sends the browser back after a redirect-style payment
-  // (3-D Secure, wallets). Defaults to the campaign pledge page, which is
-  // right for pledges and survey upcharges but not for the balance pay
-  // page at /pay/balance/[token].
-  returnUrl?: string;
+  // The page (a path on this site) to land on after an off-site bank step.
+  // Defaults to the page the form is on. Must not carry a `status`,
+  // `payment` or `setup` parameter: Whop adds those.
+  returnTo?: string;
+  // All-or-Nothing below goal: the checkout saves the card and charges
+  // nothing. The card is charged later, only if the campaign funds.
+  saveCard?: boolean;
+  // Wording override for the save-card note (used when a backer replaces
+  // the card on an existing pledge instead of making a new one).
+  saveCardNote?: string;
+}
+
+type Completion = CheckoutPaymentCompletion | CheckoutWaitlistCompletion | CheckoutSetupCompletion;
+
+function reportCheckoutProblem(message: string, metadata: Record<string, unknown>) {
+  // Sentinel is how we hear that Whop is refusing checkouts. Best effort.
+  fetch("/api/error-report", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      message: `Whop checkout form: ${message}`,
+      url: typeof window !== "undefined" ? window.location.href : undefined,
+      metadata: { source: "whop-payment-form", ...metadata },
+    }),
+  }).catch(() => {});
 }
 
 export function WhopPaymentForm({
   sessionId,
-  planId,
   pledgeId,
   environment,
   agreedToTerms,
@@ -49,62 +95,103 @@ export function WhopPaymentForm({
   onError,
   total,
   confirmUrl,
-  returnUrl: returnUrlOverride,
+  returnTo,
+  saveCard = false,
+  saveCardNote,
 }: WhopPaymentFormProps) {
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const checkoutRef = useRef<WhopCheckoutEmbedControls | null>(null);
-  const mountedRef = useRef(false);
+  const { data: session } = useSession();
+  const { resolvedTheme } = useTheme();
+  const [formError, setFormError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  // The Whop script is loaded in the browser only.
+  const [whop, setWhop] = useState(() => (typeof window === "undefined" ? null : loadWhop()));
 
-  // Handle payment completion from Whop embed redirect
+  const confirmPath = confirmUrl ?? `/api/whop/confirm/${pledgeId}`;
+
+  // The newest callbacks, read when the checkout finishes. The handler
+  // given to Whop stays the same function for the life of the form.
+  const latest = useRef({ onSuccess, onError, setIsProcessing, confirmPath, saveCard });
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    latest.current = { onSuccess, onError, setIsProcessing, confirmPath, saveCard };
+  }, [onSuccess, onError, setIsProcessing, confirmPath, saveCard]);
+  const confirming = useRef(false);
 
-    const url = new URL(window.location.href);
-    const status = url.searchParams.get("status");
-    const receiptId = url.searchParams.get("receiptId");
-
-    if (status === "success" && receiptId && !mountedRef.current) {
-      mountedRef.current = true;
-      setIsProcessing(true);
-
-      const url = confirmUrl ?? `/api/whop/confirm/${pledgeId}`;
-      apiFetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ receiptId }),
+  const handleComplete = useCallback((payload: Completion) => {
+    if (confirming.current) return;
+    confirming.current = true;
+    const h = latest.current;
+    h.setIsProcessing(true);
+    apiFetch(h.confirmPath, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      // When saving a card Whop hands back the setup id. The server checks
+      // it belongs to the checkout it opened before using it.
+      body: JSON.stringify(payload.result === "setup" ? { setupIntentId: payload.setupIntentId } : {}),
+    })
+      .then((res) => {
+        if (res.ok) {
+          h.onSuccess();
+          return;
+        }
+        return res
+          .json()
+          .catch(() => ({}))
+          .then((d: { error?: string }) =>
+            h.onError(d.error || (h.saveCard ? "We could not confirm your card" : "Payment confirmation failed"))
+          );
       })
-        .then((res) => {
-          if (res.ok) {
-            onSuccess();
-          } else {
-            return res.json().then((d) => onError(d.error || "Payment confirmation failed"));
-          }
-        })
-        .catch(() => onError("Failed to confirm payment"))
-        .finally(() => setIsProcessing(false));
-    } else if (status === "error") {
-      setLoadError("Payment was cancelled or failed. Please try again.");
-    }
-  }, [pledgeId, onSuccess, onError, setIsProcessing, confirmUrl]);
+      .catch(() => h.onError(h.saveCard ? "Failed to confirm your card" : "Failed to confirm payment"))
+      .finally(() => {
+        confirming.current = false;
+        h.setIsProcessing(false);
+      });
+  }, []);
 
-  const handlePayNow = async () => {
-    if (!agreedToTerms) {
-      onError("Please agree to the terms and conditions before completing your pledge.");
-      return;
-    }
-    if (!checkoutRef.current) {
-      onError("Checkout is not ready. Please wait a moment and try again.");
-      return;
-    }
-    setIsSubmitting(true);
-    try {
-      await checkoutRef.current.submit();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : "Payment failed. Please try again.");
-      setIsSubmitting(false);
-    }
+  const handleElementError = useCallback(
+    (e: { message: string; code?: string }) => {
+      reportCheckoutProblem(e.message, { code: e.code, checkoutId: sessionId, pledgeId });
+      setFormError(
+        "The secure card form could not open this checkout. Please try again. If it keeps happening, contact support and your pledge will be sorted out."
+      );
+    },
+    [sessionId, pledgeId]
+  );
+
+  const handleLoadError = useCallback(
+    (error: Error) => {
+      reportCheckoutProblem(`script failed to load: ${error.message}`, { checkoutId: sessionId, pledgeId });
+      setFormError(
+        "The secure card form could not load. If you use an ad or content blocker, allow cdn.whop.com for this site, then try again."
+      );
+    },
+    [sessionId, pledgeId]
+  );
+
+  const retry = () => {
+    setFormError(null);
+    setWhop((current) => (current ? current.retry() : loadWhop()));
+    setAttempt((n) => n + 1);
   };
+
+  // Fixed for the life of the form: see the note at the top of the file.
+  const returnUrl = useMemo(() => {
+    if (typeof window === "undefined") return undefined;
+    return buildWhopReturnUrl({
+      origin: window.location.origin,
+      confirmPath,
+      next: returnTo ?? window.location.pathname,
+    });
+  }, [confirmPath, returnTo]);
+
+  const appearance = useMemo(
+    () => ({
+      theme: {
+        appearance: resolvedTheme === "dark" ? ("dark" as const) : ("light" as const),
+        accentColor: "jade" as const,
+      },
+    }),
+    [resolvedTheme]
+  );
 
   if (!agreedToTerms) {
     return (
@@ -114,128 +201,71 @@ export function WhopPaymentForm({
     );
   }
 
-  if (loadError) {
+  if (formError) {
     return (
-      <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4">
-        <div className="flex items-center gap-2 text-destructive text-sm">
-          <AlertCircle className="h-4 w-4 flex-shrink-0" />
-          <span>{loadError}</span>
+      <div className="rounded-lg border border-destructive/30 bg-destructive/5 p-4 space-y-3">
+        <div className="flex items-start gap-2 text-destructive text-sm">
+          <AlertCircle className="h-4 w-4 flex-shrink-0 mt-0.5" />
+          <span>{formError}</span>
         </div>
+        <Button variant="outline" size="sm" onClick={retry}>
+          Try again
+        </Button>
       </div>
     );
   }
 
-  if (isProcessing) {
-    return (
-      <div className="flex flex-col items-center gap-3 py-8">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-        <p className="text-sm text-muted-foreground">Confirming your payment...</p>
-      </div>
-    );
-  }
-
-  const returnUrl =
-    returnUrlOverride ??
-    `${typeof window !== "undefined" ? window.location.origin : ""}/projects/${encodeURIComponent(window.location.pathname.split("/")[2] || "")}/${encodeURIComponent(window.location.pathname.split("/")[3] || "")}/pledge?status=success&pledgeId=${pledgeId}`;
+  const loading = (
+    <div className="flex flex-col items-center gap-3 py-8">
+      <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      <p className="text-sm text-muted-foreground">Loading secure checkout...</p>
+    </div>
+  );
 
   return (
     <div className="space-y-4">
-      <WhopCheckoutEmbed
-        ref={checkoutRef}
-        planId={planId}
-        sessionId={sessionId}
-        environment={environment}
-        returnUrl={returnUrl}
-        hideSubmitButton={true}
-        onComplete={() => {
-          setIsProcessing(true);
-          const url = confirmUrl ?? `/api/whop/confirm/${pledgeId}`;
-          apiFetch(url, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({}),
-          })
-            .then((res) => {
-              if (res.ok) {
-                onSuccess();
-              } else {
-                return res.json().then((d) => onError(d.error || "Payment confirmation failed"));
-              }
-            })
-            .catch(() => onError("Failed to confirm payment"))
-            .finally(() => setIsProcessing(false));
-        }}
-        fallback={
-          <div className="flex flex-col items-center gap-3 py-8">
-            <Loader2 className="h-8 w-8 animate-spin text-primary" />
-            <p className="text-sm text-muted-foreground">Loading checkout...</p>
-          </div>
-        }
-      />
-      <Button
-        className="w-full"
-        size="lg"
-        onClick={handlePayNow}
-        disabled={isSubmitting || isProcessing}
-      >
-        {isSubmitting ? (
-          <>
-            <Loader2 className="h-4 w-4 animate-spin mr-2" />
-            Processing...
-          </>
-        ) : (
-          <>
-            <ShoppingBag className="h-4 w-4 mr-2" />
-            Pay now &middot; ${total.toFixed(2)}
-          </>
-        )}
-      </Button>
+      {saveCard && (
+        <p className="text-sm text-muted-foreground">
+          {saveCardNote ??
+            `You are not charged today. Your card is charged $${total.toFixed(2)} only if this campaign reaches its goal.`}
+        </p>
+      )}
+      {isProcessing && (
+        <div className="flex flex-col items-center gap-3 py-8">
+          <Loader2 className="h-8 w-8 animate-spin text-primary" />
+          <p className="text-sm text-muted-foreground">
+            {saveCard ? "Saving your card..." : "Confirming your payment..."}
+          </p>
+        </div>
+      )}
+      {/* Kept mounted while we confirm, so Whop can finish its own hand-off. */}
+      <div className={isProcessing ? "hidden" : undefined}>
+        <WhopElements
+          key={attempt}
+          elements={whop}
+          environment={environment}
+          appearance={appearance}
+          // No advertising pixel on our pages.
+          skipPixel
+          onLoadError={handleLoadError}
+        >
+          <Checkout
+            checkoutConfiguration={sessionId}
+            returnUrl={returnUrl}
+            onComplete={handleComplete}
+            analytics={false}
+          >
+            <CheckoutElement
+              buyerEmail={session?.user?.email ?? ""}
+              onError={handleElementError}
+              fallback={loading}
+            />
+          </Checkout>
+        </WhopElements>
+      </div>
       <p className="text-xs text-muted-foreground text-center">
-        Secure checkout powered by Whop
+        Secure checkout powered by Whop. Your card details go straight to Whop and are never stored on this site.
       </p>
     </div>
   );
 }
-
-// Dynamic import wrapper that forwards the ref to the SDK component
-const WhopCheckoutEmbed = forwardRef<
-  WhopCheckoutEmbedControls,
-  {
-    planId: string;
-    sessionId: string;
-    environment: "production" | "sandbox";
-    returnUrl: string;
-    hideSubmitButton: boolean;
-    onComplete: (planId: string, receiptId: string) => void;
-    fallback: React.ReactNode;
-  }
->(function WhopCheckoutEmbedInner(props, ref) {
-  const [Component, setComponent] = useState<React.ForwardRefExoticComponent<
-    {
-      planId: string;
-      sessionId: string;
-      environment: "production" | "sandbox";
-      returnUrl: string;
-      hideSubmitButton: boolean;
-      onComplete: (planId: string, receiptId: string) => void;
-      fallback: React.ReactNode;
-    } & React.RefAttributes<WhopCheckoutEmbedControls>
-  > | null>(null);
-
-  useEffect(() => {
-    import("@whop/checkout/react")
-      .then((mod) => {
-        setComponent(
-          () =>
-            mod.WhopCheckoutEmbed as typeof Component
-        );
-      })
-      .catch(() => {
-        // Will show nothing — handled by parent error state
-      });
-  }, []);
-
-  if (!Component) return <>{props.fallback}</>;
-
-  return <Component ref={ref} {...props} />;
-});

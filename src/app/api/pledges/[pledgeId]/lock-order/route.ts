@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { chargeWhopSavedPledge } from "@/lib/payments/whop/charge-pledge";
 import { readDescriptorAck } from "@/lib/payments/descriptor-ack";
 import { getCustomerOrigin } from "@/lib/payments/customer-origin";
 import { logger } from "@/lib/logger";
@@ -150,7 +151,9 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ ple
     //   - anything else -> freeze only; charged on the normal funding schedule
     let charged = pledge.status === "COMPLETED";
     let chargeNote = "";
-    const processor = pledge.project.paymentProcessor || "STRIPE";
+    // The pledge's own processor, not the campaign's: with payment routing
+    // one campaign holds saved cards on more than one.
+    const processor = pledge.paymentProcessor || pledge.project.paymentProcessor || "STRIPE";
 
     if (!charged && processor === "DIVINITYCOIN" && pledge.divinityCoinPaymentMethodId) {
       // Atomic claim so we don't race the funded-campaign cron / double-charge.
@@ -227,6 +230,30 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ ple
       } else {
         // Someone already claimed/charged it (or it just completed) — treat as paid.
         charged = true;
+      }
+    } else if (!charged && processor === "WHOP" && pledge.whopPaymentMethodId && pledge.whopMemberId) {
+      // Whop saved card: charge it now. The attempt (claim, charge and the
+      // write for each outcome) is shared with the funded-campaign cron. A
+      // decline here is shown to the backer and does not use up one of the
+      // automatic retries.
+      const charge = await chargeWhopSavedPledge(pledge.id, { autoRetry: true, countRetry: false, source: "order-lock" });
+      if (charge.outcome === "paid") {
+        charged = true;
+      } else if (charge.outcome === "pending") {
+        chargeNote = "Your order is locked. Your payment is processing and will be confirmed shortly.";
+      } else if (charge.outcome === "declined") {
+        return NextResponse.json(
+          { error: "Your card was declined. Please update your payment method and try again." },
+          { status: 402 }
+        );
+      } else if (charge.outcome === "unknown") {
+        log.error({ pledgeId: pledge.id, reason: charge.reason }, "Whop lock charge: no answer");
+        return NextResponse.json({ error: "Payment could not be processed right now. Please try again shortly." }, { status: 502 });
+      } else {
+        // Skipped: another worker holds the charge, or it just completed.
+        const now = await db.pledge.findUnique({ where: { id: pledge.id }, select: { status: true } });
+        charged = now?.status === "COMPLETED";
+        if (!charged) chargeNote = "Your order is locked. Your payment is processing and will be confirmed shortly.";
       }
     } else if (!charged) {
       chargeNote = "Your order is locked. Payment will be collected on the normal schedule for this campaign.";

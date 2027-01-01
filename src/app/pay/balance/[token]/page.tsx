@@ -203,7 +203,22 @@ export default function BalancePaymentPage() {
   useEffect(() => {
     if (!details || paymentSuccess || verifying) return;
     const qs = new URLSearchParams(window.location.search);
-    const cameBack = qs.get("success") === "true" || qs.get("status") === "success" || qs.get("redirect_status") === "succeeded";
+    // `whop` is set by /checkout/whop/return after an off-site bank step.
+    const whop = qs.get("whop");
+    if (whop === "failed" || whop === "canceled") {
+      setError(
+        whop === "canceled"
+          ? "Checkout was cancelled. Nothing was charged."
+          : "Your payment didn't go through. Nothing was charged. You can try again."
+      );
+      return;
+    }
+    const cameBack =
+      whop === "success" ||
+      whop === "pending" ||
+      qs.get("success") === "true" ||
+      qs.get("status") === "success" ||
+      qs.get("redirect_status") === "succeeded";
     if (!cameBack) return;
     let cancelled = false;
     (async () => {
@@ -433,7 +448,7 @@ export default function BalancePaymentPage() {
             <CardContent>
               <WhopPaymentForm
                 sessionId={whopSession.sessionId}
-                planId={whopSession.planId}
+                key={whopSession.sessionId}
                 pledgeId={whopSession.pledgeId}
                 environment={whopSession.environment}
                 agreedToTerms={true}
@@ -449,7 +464,7 @@ export default function BalancePaymentPage() {
                 }}
                 total={details.balanceDue}
                 confirmUrl={`/api/pay/balance/confirm?token=${encodeURIComponent(token)}`}
-                returnUrl={`${window.location.origin}/pay/balance/${token}?status=success`}
+                returnTo={`/pay/balance/${token}`}
               />
             </CardContent>
           </Card>

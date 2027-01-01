@@ -189,8 +189,8 @@ export default function PledgePage() {
                 dcStripePromise={pledge.dcStripePromise}
                 projectPath={pledge.projectPath}
                 whopSessionId={pledge.whopSessionId}
-                whopPlanId={pledge.whopPlanId}
                 whopEnvironment={pledge.whopEnvironment}
+                whopSavesCard={pledge.whopSavesCard}
                 intentType={pledge.intentType}
                 dcCheckoutUrl={pledge.dcCheckoutUrl}
                 dcSessionId={pledge.dcSessionId}

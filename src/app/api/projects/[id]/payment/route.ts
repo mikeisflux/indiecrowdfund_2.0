@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { WHOP_SUPPORTS_SAVED_CARD } from "@/lib/payments/processor-policy";
 import { formatError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
 
@@ -159,11 +160,12 @@ export async function POST(
           { status: 400 }
         );
       }
-      // Whop charges immediately and the failed-campaign cron only cancels
-      // its PENDING pledges — COMPLETED Whop money on a failed All-or-Nothing
-      // campaign would never be refunded. The builder greys the option out;
-      // this is the server-side guarantee.
-      if (data.paymentProcessor === "WHOP") {
+      // All-or-Nothing needs a processor that can save a card and charge it
+      // only when the campaign funds. Whop does (whop/saved-cards.ts); if
+      // that flow is ever switched off, Whop goes back to Keep-It-All only,
+      // because charging backers before the goal is met breaks the promise
+      // the campaign made. The builder greys the option out to match.
+      if (data.paymentProcessor === "WHOP" && !WHOP_SUPPORTS_SAVED_CARD) {
         const effectiveType = data.campaignType ?? currentProject?.campaignType;
         if (effectiveType === "ALL_OR_NOTHING") {
           return NextResponse.json(

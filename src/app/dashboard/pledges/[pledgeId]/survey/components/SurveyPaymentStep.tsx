@@ -211,7 +211,8 @@ export function SurveyPaymentStep({
           ) : upchargePayment?.paymentMethod === "WHOP" && pledgeId ? (
             <WhopPaymentForm
               sessionId={upchargePayment.sessionId || ""}
-              planId={upchargePayment.planId || ""}
+              key={upchargePayment.sessionId || ""}
+              returnTo={`/dashboard/pledges/${pledgeId}`}
               pledgeId={pledgeId}
               environment={upchargePayment.environment || "production"}
               agreedToTerms={true}

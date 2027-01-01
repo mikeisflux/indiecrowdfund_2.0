@@ -7,12 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ShieldAlert, CheckCircle2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/fetch-utils";
-import {
-  DESCRIPTOR_ACK_STATEMENT,
-  DESCRIPTOR_TYPED_VALUE,
-  STATEMENT_DESCRIPTOR,
-  descriptorTypedMatches,
-} from "@/lib/payments/descriptor-ack";
+import { descriptorTypedMatches, type DescriptorTerms } from "@/lib/payments/descriptor-ack";
 
 // Hard acknowledgement before any payment surface renders: the backer
 // types the statement descriptor themselves, and the server records it
@@ -26,6 +21,12 @@ import {
 // FAILED mobile pledges with no acknowledgement on record, one of them
 // reported as "the confirmation button does nothing"). Now a tap with the
 // wrong text says exactly what was typed and what is expected.
+//
+// The name on the statement depends on which processor charges the card
+// (DIVINITYPAY for Divinity Payments, WHOP*INDIECF for Whop), and one
+// campaign can use both. The server decides which applies to this pledge
+// on this surface; the box loads that and shows nothing to type until it
+// knows, so a backer never acknowledges the wrong name.
 export function DescriptorAcknowledgement({
   pledgeId,
   surface,
@@ -39,6 +40,9 @@ export function DescriptorAcknowledgement({
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState(false);
   const [mismatch, setMismatch] = useState<string | null>(null);
+  const [terms, setTerms] = useState<DescriptorTerms | null>(null);
+  const [termsError, setTermsError] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   // A new pledge id means a new acknowledgement.
   useEffect(() => {
@@ -47,10 +51,34 @@ export function DescriptorAcknowledgement({
     setMismatch(null);
   }, [pledgeId]);
 
-  const matches = descriptorTypedMatches(typed);
+  // Load what this payer must acknowledge.
+  useEffect(() => {
+    if (!pledgeId) {
+      setTerms(null);
+      return;
+    }
+    let cancelled = false;
+    setTerms(null);
+    setTermsError(false);
+    fetch(`/api/pledges/${pledgeId}/acknowledge-descriptor?surface=${encodeURIComponent(surface)}`)
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error("terms"))))
+      .then((data: DescriptorTerms) => {
+        if (cancelled) return;
+        if (data?.descriptor && data?.typedValue && data?.statement) setTerms(data);
+        else setTermsError(true);
+      })
+      .catch(() => {
+        if (!cancelled) setTermsError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pledgeId, surface, reloadKey]);
+
+  const matches = terms ? descriptorTypedMatches(typed, terms) : false;
 
   const confirm = async () => {
-    if (!pledgeId || saving) return;
+    if (!pledgeId || saving || !terms) return;
     if (!matches) {
       setMismatch(typed.trim());
       return;
@@ -64,7 +92,15 @@ export function DescriptorAcknowledgement({
         body: JSON.stringify({ typed: typed.trim(), surface }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "Could not record your acknowledgement");
+      if (!res.ok) {
+        // Payment routing changed while this page was open: show the
+        // statement name that now applies and ask again.
+        if (data?.terms?.descriptor && data.terms.descriptor !== terms.descriptor) {
+          setTerms(data.terms as DescriptorTerms);
+          setTyped("");
+        }
+        throw new Error(data.error || "Could not record your acknowledgement");
+      }
       setDone(true);
       onAcknowledged();
     } catch (err) {
@@ -83,6 +119,32 @@ export function DescriptorAcknowledgement({
     );
   }
 
+  if (termsError) {
+    return (
+      <div className="rounded-lg border-2 border-red-600 bg-red-50 dark:bg-red-950/40 p-4 space-y-3" role="alert">
+        <p className="text-sm text-red-800 dark:text-red-200">
+          We could not load the payment confirmation step. Check your connection and try again.
+        </p>
+        <Button
+          type="button"
+          onClick={() => setReloadKey((k) => k + 1)}
+          className="bg-red-700 hover:bg-red-800 text-white"
+        >
+          Try again
+        </Button>
+      </div>
+    );
+  }
+
+  if (!terms) {
+    return (
+      <div className="rounded-lg border-2 border-red-600 bg-red-50 dark:bg-red-950/40 p-4 flex items-center gap-2 text-sm text-red-800 dark:text-red-200">
+        <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+        {pledgeId ? "Loading the payment confirmation step…" : "Setting up your pledge…"}
+      </div>
+    );
+  }
+
   return (
     <div
       className="rounded-lg border-2 border-red-600 bg-red-50 dark:bg-red-950/40 p-4 space-y-3"
@@ -96,14 +158,14 @@ export function DescriptorAcknowledgement({
             Required before payment
           </p>
           <p className="text-red-800 dark:text-red-200 font-semibold leading-snug mt-1">
-            {DESCRIPTOR_ACK_STATEMENT}
+            {terms.statement}
           </p>
         </div>
       </div>
 
       <div className="space-y-1.5">
         <Label htmlFor="descriptor-ack-input" className="text-red-800 dark:text-red-200 font-medium">
-          Type <span className="font-mono font-bold">{DESCRIPTOR_TYPED_VALUE}</span> to confirm
+          Type <span className="font-mono font-bold">{terms.typedValue}</span> to confirm
         </Label>
         <div className="flex gap-2">
           <Input
@@ -120,7 +182,7 @@ export function DescriptorAcknowledgement({
                 confirm();
               }
             }}
-            placeholder={DESCRIPTOR_TYPED_VALUE}
+            placeholder={terms.typedValue}
             // Phone keyboards must not "fix" the word: no autocorrect, no
             // capitalisation, no predictive text. inputMode/enterKeyHint
             // keep the plain keyboard with a Done key that submits.
@@ -150,13 +212,13 @@ export function DescriptorAcknowledgement({
             className="rounded-md border border-red-400 bg-white dark:bg-red-950/60 px-3 py-2 text-sm text-red-800 dark:text-red-200"
           >
             You typed <span className="font-mono font-bold">&ldquo;{mismatch || " "}&rdquo;</span>. Please type{" "}
-            <span className="font-mono font-bold">{DESCRIPTOR_TYPED_VALUE}</span> (capitals and spaces don&apos;t
-            matter). If your keyboard keeps changing it, turn off autocorrect or paste it in.
+            <span className="font-mono font-bold">{terms.typedValue}</span> (capitals, spaces and symbols
+            don&apos;t matter). If your keyboard keeps changing it, turn off autocorrect or paste it in.
           </p>
         )}
         <p id="descriptor-ack-hint" className="text-xs text-red-700 dark:text-red-300">
-          Your card statement will show <span className="font-mono font-bold">{STATEMENT_DESCRIPTOR}</span>.
-          {!pledgeId ? " Setting up your pledge…" : typed.length > 0 && !matches ? " That doesn't match yet." : ""}
+          Your card statement will show <span className="font-mono font-bold">{terms.descriptor}</span>.
+          {typed.length > 0 && !matches ? " That doesn't match yet." : ""}
         </p>
       </div>
     </div>
