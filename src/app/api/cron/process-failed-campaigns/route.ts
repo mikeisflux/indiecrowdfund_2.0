@@ -163,7 +163,7 @@ export async function GET(req: NextRequest) {
         results.totalStripePledgesCancelled += r.stripeCancelled;
         cronProcessFailedCampaignsLogger.info(
           `[Cron Ended Campaigns] "${project.title}" → FAILED (${underMinimum ? `under ${Math.round(MIN_FUNDING_RATIO * 100)}% of goal` : "goal not met"}): ` +
-            `${r.dcRefunded} DC refunds ($${r.dcRefundedAmount}), ${r.dcRefundFailed} failed, ${r.whopNeedsManualRefund} Whop need manual reversal`
+            `${r.dcRefunded} DC refunds ($${r.dcRefundedAmount}), ${r.dcRefundFailed} failed, ${r.whopRefunded} Whop refunds ($${r.whopRefundedAmount}), ${r.whopNeedsManualRefund} Whop need manual reversal`
         );
       } catch (error) {
         cronProcessFailedCampaignsLogger.error({ err: error }, `[Cron Ended Campaigns] Error processing failed project ${project.id}:`);

@@ -6,8 +6,32 @@ import { getWhopConfig, verifyWhopWebhookSignature } from "@/lib/payments/whop";
 import { claimRewardSlot, claimAddonSlots, assignBackerNumber } from "@/lib/payments/rewards";
 import { notifyPledgeReceived, notifyProjectFunded } from "@/lib/notifications";
 import { logger } from "@/lib/logger";
+import { confirmBalancePayment } from "@/lib/indiekit/balance-confirm";
 
 const whopWebhookLogger = logger.child({ module: "whop-webhook" });
+
+/**
+ * Does this Whop refund mean the whole pledge was refunded? Yes only when
+ * it fully refunds the pledge's own checkout payment. When the payload
+ * lacks the detail to tell (older event shapes), fall back to the previous
+ * behavior for Whop pledges and treat it as a full refund.
+ */
+function isFullPledgeRefund(input: {
+  pledge: { amount: unknown; whopPaymentId: string | null; paymentProcessor: string };
+  refundAmount: number | null;
+  paymentId: string | null;
+  paymentTotal: number | null;
+  isUpcharge: boolean;
+}): boolean {
+  const { pledge } = input;
+  // A pledge placed on another processor is never refunded by a Whop refund.
+  if (pledge.paymentProcessor !== "WHOP") return false;
+  if (input.isUpcharge) return false;
+  if (input.paymentId && pledge.whopPaymentId && input.paymentId !== pledge.whopPaymentId) return false;
+  if (input.refundAmount === null) return true;
+  const basis = input.paymentTotal ?? Number(pledge.amount);
+  return input.refundAmount >= basis - 0.005;
+}
 
 export const dynamic = "force-dynamic";
 
@@ -93,6 +117,7 @@ export async function POST(req: NextRequest) {
             projectId: true,
             amount: true,
             rewardId: true,
+            metadata: true,
             project: {
               select: {
                 creatorId: true,
@@ -107,6 +132,25 @@ export async function POST(req: NextRequest) {
         });
 
         if (!pledge) break;
+
+        // An upcharge (add-ons, an upgrade, a balance or shipping payment)
+        // is extra money on an order that already exists. It is NOT the
+        // order's checkout payment, so it must not be stamped as
+        // whopPaymentId or run the new-pledge completion below. That
+        // matters most on a Divinity Payments pledge, which has no Whop
+        // checkout payment at all. The browser's confirm step applies the
+        // items and records the payment; a balance is also confirmed here,
+        // so a backer who closes the tab after paying is still credited.
+        if (metadata?.type === "upcharge") {
+          const pledgeMeta = (pledge.metadata as Record<string, unknown> | null) || {};
+          if (checkoutConfigId && pledgeMeta.balanceWhopCheckoutId === checkoutConfigId) {
+            const r = await confirmBalancePayment({ pledgeId, source: "whop-webhook" });
+            whopWebhookLogger.info({ pledgeId, status: r.status }, "Whop balance payment webhook");
+          } else {
+            whopWebhookLogger.info({ pledgeId, checkoutConfigId }, "Whop upcharge payment received");
+          }
+          break;
+        }
 
         // Always stamp the Whop checkout config ID + payment ID,
         // EVEN if the pledge is already COMPLETED. The /api/whop/
@@ -202,6 +246,11 @@ export async function POST(req: NextRequest) {
         const pledgeId = metadata?.pledgeId;
 
         if (!pledgeId) break;
+        // A declined add-on or balance payment leaves the order as it was.
+        if (metadata?.type === "upcharge") {
+          whopWebhookLogger.info({ pledgeId }, "Whop upcharge payment failed; pledge unchanged");
+          break;
+        }
 
         const failedPledge = await db.pledge.findFirst({
           where: { id: pledgeId, deletedAt: null },
@@ -242,7 +291,11 @@ export async function POST(req: NextRequest) {
       case "refund_created":
       case "refund_updated": {
         const data = event.data;
-        const metadata = data?.metadata as Record<string, string> | undefined;
+        // The refund carries the payment it was issued against; the pledge
+        // id lives on that payment's metadata (older payloads put it on the
+        // refund itself).
+        const refundPayment = (data?.payment as { id?: string; total?: number | null; metadata?: Record<string, string> | null } | null | undefined) ?? null;
+        const metadata = (data?.metadata as Record<string, string> | undefined) ?? refundPayment?.metadata ?? undefined;
         const pledgeId = metadata?.pledgeId;
 
         if (!pledgeId) break;
@@ -252,8 +305,28 @@ export async function POST(req: NextRequest) {
           // The CAS below is what actually guards against double-processing.
           const refundedPledge = await db.pledge.findFirst({
             where: { id: pledgeId, status: "COMPLETED", deletedAt: null },
-            select: { id: true, projectId: true, amount: true, rewardId: true, confirmationEmailSent: true },
+            select: { id: true, projectId: true, amount: true, rewardId: true, confirmationEmailSent: true, whopPaymentId: true, paymentProcessor: true },
           });
+
+          // Only a FULL refund of the order's own checkout payment refunds
+          // the pledge. This used to mark the pledge REFUNDED on any refund
+          // event, which is wrong for a partial refund (an order decrease)
+          // and for a refund of one add-on or shipping payment: the backer
+          // still has an order, and the app already adjusted its total when
+          // it issued the refund.
+          if (refundedPledge && !isFullPledgeRefund({
+            pledge: refundedPledge,
+            refundAmount: typeof data?.amount === "number" ? data.amount : null,
+            paymentId: refundPayment?.id ?? null,
+            paymentTotal: typeof refundPayment?.total === "number" ? refundPayment.total : null,
+            isUpcharge: metadata?.type === "upcharge",
+          })) {
+            whopWebhookLogger.info(
+              { pledgeId, refundAmount: data?.amount, paymentId: refundPayment?.id },
+              "Whop refund is partial or for an add-on payment; pledge status unchanged"
+            );
+            break;
+          }
 
           if (refundedPledge) {
             // Atomic compare-and-swap on status. Whop webhooks can be

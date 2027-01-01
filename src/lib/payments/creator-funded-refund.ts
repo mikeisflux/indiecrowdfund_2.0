@@ -8,10 +8,10 @@ import { createNotification } from "@/lib/notifications/core";
 import { chargeDcSavedPaymentMethod, lookupDcPayment } from "@/lib/payments/divinitycoin/saved-cards";
 import { requestDcRefund } from "@/lib/payments/divinitycoin/refunds";
 import { refundDcPledge } from "@/lib/payments/divinitycoin/pledge-refunds";
+import { refundPledgeMoney } from "@/lib/payments/refund-pledge";
 import { resolveVaultedChargebackCard } from "@/lib/payments/chargeback-recoup";
 import { getPayPalConfig, getPayPalAccessToken } from "@/lib/payments/paypal";
 import { refundPayPalConnectCapture } from "@/lib/payments/paypal-connect";
-import { getWhopClient } from "@/lib/payments/whop";
 import { isCampaignClosedForRefunds } from "@/lib/payments/refund-policy";
 import { computeRefundBalanceImpact, loadRefundImpactInputs } from "@/lib/payouts/refund-balance-impact";
 import {
@@ -612,9 +612,20 @@ async function executeProcessorRefund(
   const amount = amountCents / 100;
   try {
     switch (pledge.paymentProcessor) {
-      case "DIVINITYCOIN": {
-        const res = await refundDcPledge({
-          pledge: { id: pledge.id, userId: pledge.userId, divinityCoinPaymentId: pledge.divinityCoinPaymentId, metadata: pledge.metadata },
+      case "DIVINITYCOIN":
+      case "WHOP": {
+        // Every charge behind the order, on whichever processor took it:
+        // a Divinity Payments pledge can carry Whop add-on payments, and a
+        // Whop pledge can carry more than its checkout payment.
+        const res = await refundPledgeMoney({
+          pledge: {
+            id: pledge.id,
+            userId: pledge.userId,
+            paymentProcessor: pledge.paymentProcessor,
+            divinityCoinPaymentId: pledge.divinityCoinPaymentId,
+            whopPaymentId: pledge.whopPaymentId,
+            metadata: pledge.metadata,
+          },
           amountCents,
           reason,
           requestedBy: "creator",
@@ -625,13 +636,8 @@ async function executeProcessorRefund(
           ledgerMetadata: { fundedByCreatorCard: true, creatorFundedRefundId: recordId, projectId: pledge.projectId },
           excludeBalanceCharges: isPartial,
         });
-        if (res.success) return { ok: true, reference: res.refunds.map((r) => r.refundId ?? r.paymentIntentId).join(",") };
+        if (res.success) return { ok: true, reference: res.parts.map((r) => r.reference).filter(Boolean).join(",") || null };
         return { ok: false, error: res.error, uncertain: !!res.uncertain || res.refundedCents > 0, partialCents: res.refundedCents };
-      }
-      case "WHOP": {
-        const client = await getWhopClient();
-        const payment = await client.payments.refund(pledge.whopPaymentId!, isPartial ? { partial_amount: amount } : undefined);
-        return { ok: true, reference: (payment as { id?: string } | null)?.id ?? pledge.whopPaymentId };
       }
       case "PAYPAL": {
         const cfg = await getPayPalConfig();

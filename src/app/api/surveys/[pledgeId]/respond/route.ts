@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { upchargeProcessorFor } from "@/lib/payments/processor-policy";
 import { formatError } from "@/lib/errors";
 import { logger } from "@/lib/logger";
 
@@ -350,7 +351,9 @@ export async function GET(
         projectTitle: pledge.project.title,
         projectImage: pledge.project.imageUrl,
         projectSlug: pledge.project.slug,
-        paymentProcessor: pledge.project.paymentProcessor || "STRIPE",
+        // The processor the add-on payment step will use (routing policy),
+        // not necessarily the one the order was placed on.
+        paymentProcessor: await upchargeProcessorFor(pledge.project.paymentProcessor),
         rewardTitle: pledge.reward?.title || "No Reward",
         addons: pledge.addons.map((a: { addon: { id: string; title: string }; quantity: number }) => ({
           id: a.addon.id,

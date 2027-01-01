@@ -8,10 +8,10 @@ import { db } from "@/lib/db";
 import { releaseAddonSlots } from "@/lib/payments/rewards";
 import { reconcileStretchGoalsForPledge } from "@/lib/rewards/stretch-goals";
 import { getDivinityCoinConfig } from "@/lib/payments/divinitycoin";
-import { refundDcPledge } from "@/lib/payments/divinitycoin/pledge-refunds";
 import { notifyPledgeModified, notifyPledgeCancelled } from "@/lib/notifications/pledge-notifications";
 import { getPayPalConfig, getPayPalAccessToken } from "@/lib/payments/paypal";
-import { getWhopClient } from "@/lib/payments/whop";
+import { upchargeProcessorFor } from "@/lib/payments/processor-policy";
+import { refundPledgeMoney, supportsPledgeRefund } from "@/lib/payments/refund-pledge";
 
 export const dynamic = "force-dynamic";
 
@@ -380,7 +380,9 @@ export async function PATCH(
     }
 
     if (action === "cancel") {
-      const paymentProcessor = pledge.project.paymentProcessor || "STRIPE";
+      // Money already taken follows the PLEDGE's processor. A campaign can
+      // hold Divinity Payments and Whop pledges side by side.
+      const paymentProcessor: string = pledge.paymentProcessor || pledge.project.paymentProcessor || "STRIPE";
 
       // COMPLETED pledges: for closed campaigns, create a refund request (requires creator approval)
       // For live campaigns, process the refund immediately
@@ -412,15 +414,12 @@ export async function PATCH(
         }
 
         // Live campaign — process refund immediately
-        if (paymentProcessor === "DIVINITYCOIN") {
-          if (!pledge.divinityCoinPaymentId) {
-            return NextResponse.json({ error: "DivinityCoin payment ID not found for this pledge" }, { status: 400 });
-          }
+        if (supportsPledgeRefund(paymentProcessor)) {
           try {
-            // An edited pledge is paid across several DC charges (original
-            // + one per upcharge); refund every one of them, not just the
-            // original intent.
-            const dcResult = await refundDcPledge({
+            // An edited pledge is paid across several charges (the checkout
+            // plus one per add-on purchase or balance), possibly on two
+            // processors. Refund every one of them.
+            const refund = await refundPledgeMoney({
               pledge,
               amountCents: Math.round(Number(pledge.amount) * 100),
               reason: body.reason || "Cancelled by backer",
@@ -430,37 +429,37 @@ export async function PATCH(
               ledgerMetadata: { userId: session.user.id, projectId: pledge.projectId, source: "pledge_cancellation" },
             });
 
-            if (!dcResult.success) {
-              if (dcResult.refundedCents > 0) {
+            if (!refund.success) {
+              if (refund.refundedCents > 0) {
                 // Money moved for part of it. Don't leave the pledge looking
                 // fully paid: shrink it by what came back and tell the
                 // backer the rest needs a human.
                 await db.pledge.update({
                   where: { id: pledgeId },
-                  data: { amount: { decrement: dcResult.refundedCents / 100 } },
+                  data: { amount: { decrement: refund.refundedCents / 100 } },
                 });
                 if (pledge.confirmationEmailSent) {
                   await db.project.update({
                     where: { id: pledge.projectId },
-                    data: { currentAmount: { decrement: dcResult.refundedCents / 100 } },
+                    data: { currentAmount: { decrement: refund.refundedCents / 100 } },
                   });
                 }
                 pledgesLogger.error(
-                  { pledgeId, refundedCents: dcResult.refundedCents, refunds: dcResult.refunds, err: dcResult.error },
-                  "[Cancel] DivinityCoin refund only partially succeeded"
+                  { pledgeId, refundedCents: refund.refundedCents, parts: refund.parts, err: refund.error },
+                  "[Cancel] refund only partially succeeded"
                 );
                 return NextResponse.json(
-                  { error: `${dcResult.error}. Your pledge has been reduced by the amount refunded so far; please contact support to finish the cancellation.` },
+                  { error: `${refund.error}. Your pledge has been reduced by the amount refunded so far; please contact support to finish the cancellation.` },
                   { status: 502 }
                 );
               }
               return NextResponse.json(
-                { error: dcResult.error || "Refund failed" },
-                { status: 400 }
+                { error: refund.error || "Refund failed" },
+                { status: refund.uncertain ? 502 : 400 }
               );
             }
-          } catch (dcError) {
-            pledgesLogger.error({ err: dcError instanceof Error ? dcError : String(dcError), pledgeId }, "DivinityCoin refund error:");
+          } catch (refundError) {
+            pledgesLogger.error({ err: refundError instanceof Error ? refundError : String(refundError), pledgeId }, "Pledge refund error:");
             return NextResponse.json(
               { error: "Failed to process refund" },
               { status: 500 }
@@ -523,21 +522,6 @@ export async function PATCH(
           } catch (ppError) {
             pledgesLogger.error({ err: String(ppError) }, "PayPal refund/void error");
             return NextResponse.json({ error: "Failed to process refund." }, { status: 500 });
-          }
-        } else if (paymentProcessor === "WHOP") {
-          // Whop: use SDK to refund the payment
-          if (!pledge.whopPaymentId) {
-            return NextResponse.json(
-              { error: "Whop payment ID not found. Please contact support to request a refund." },
-              { status: 400 }
-            );
-          }
-          try {
-            const whopClient = await getWhopClient();
-            await whopClient.payments.refund(pledge.whopPaymentId);
-          } catch (whopError) {
-            pledgesLogger.error({ err: String(whopError) }, "Whop refund error");
-            return NextResponse.json({ error: "Failed to process Whop refund." }, { status: 500 });
           }
         } else {
           return NextResponse.json(
@@ -855,7 +839,9 @@ export async function PATCH(
 
       const effectiveNewAmount: number = computedNewAmount;
       const amountDiff = effectiveNewAmount - oldAmount;
-      const paymentProcessor = pledge.project.paymentProcessor || "STRIPE";
+      // Extra money is NEW money: the routing policy picks the processor.
+      // (A refund, further down, follows the pledge's own processor.)
+      const paymentProcessor = await upchargeProcessorFor(pledge.project.paymentProcessor);
       const isAlreadyCharged = pledge.status === "COMPLETED";
 
       // If pledge is already charged (COMPLETED) and price changed, handle payment diff
@@ -1022,18 +1008,15 @@ export async function PATCH(
         // Price went DOWN - issue a refund for the difference
         const refundAmount = Math.abs(amountDiff);
 
-        if (paymentProcessor === "DIVINITYCOIN") {
-          if (!pledge.divinityCoinPaymentId) {
-            return NextResponse.json({ error: "DivinityCoin payment ID not found for this pledge" }, { status: 400 });
-          }
+        // A refund follows the PLEDGE's processor, not the campaign's.
+        const refundProcessor: string = pledge.paymentProcessor || pledge.project.paymentProcessor || "STRIPE";
+        if (supportsPledgeRefund(refundProcessor)) {
           try {
-            // The decrease comes out of whichever DC charges still hold
-            // money, newest upcharge first. Refunding only the original
-            // intent broke the moment a backer had edited their order a
-            // couple of times: the original no longer held enough, DC
-            // rejected it, and the backer could not change their order
-            // again. The helper also writes the ledger rows.
-            const dcResult = await refundDcPledge({
+            // The decrease comes out of whichever charges still hold
+            // money, newest first, across every charge that paid for the
+            // order (and both processors when the order has add-ons bought
+            // through Whop). Shipping paid later is left alone.
+            const refund = await refundPledgeMoney({
               pledge,
               amountCents: Math.round(refundAmount * 100),
               reason: "Pledge modification - price decreased",
@@ -1050,37 +1033,37 @@ export async function PATCH(
               excludeBalanceCharges: true,
             });
 
-            if (!dcResult.success) {
-              if (dcResult.refundedCents > 0) {
+            if (!refund.success) {
+              if (refund.refundedCents > 0) {
                 // Part of the money came back but the order change can't
                 // be applied as asked. Reflect what was refunded on the
                 // pledge total and hand the rest to support.
                 await db.pledge.update({
                   where: { id: pledgeId },
-                  data: { amount: { decrement: dcResult.refundedCents / 100 } },
+                  data: { amount: { decrement: refund.refundedCents / 100 } },
                 });
                 if (pledge.confirmationEmailSent) {
                   await db.project.update({
                     where: { id: pledge.projectId },
-                    data: { currentAmount: { decrement: dcResult.refundedCents / 100 } },
+                    data: { currentAmount: { decrement: refund.refundedCents / 100 } },
                   });
                 }
                 pledgesLogger.error(
-                  { pledgeId, refundedCents: dcResult.refundedCents, refunds: dcResult.refunds, err: dcResult.error },
-                  "[Modify] DivinityCoin refund only partially succeeded"
+                  { pledgeId, refundedCents: refund.refundedCents, parts: refund.parts, err: refund.error },
+                  "[Modify] refund only partially succeeded"
                 );
                 return NextResponse.json(
-                  { error: `${dcResult.error}. Your order was not changed; please contact support to finish this change.` },
+                  { error: `${refund.error}. Your order was not changed; please contact support to finish this change.` },
                   { status: 502 }
                 );
               }
               return NextResponse.json(
-                { error: dcResult.error || "Refund failed" },
-                { status: 400 }
+                { error: refund.error || "Refund failed" },
+                { status: refund.uncertain ? 502 : 400 }
               );
             }
-          } catch (dcError) {
-            pledgesLogger.error({ err: dcError instanceof Error ? dcError : String(dcError), pledgeId }, "DivinityCoin partial refund error:");
+          } catch (refundError) {
+            pledgesLogger.error({ err: refundError instanceof Error ? refundError : String(refundError), pledgeId }, "Pledge partial refund error:");
             return NextResponse.json(
               { error: "Failed to process refund" },
               { status: 500 }

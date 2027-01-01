@@ -6,7 +6,7 @@ const creatorPledgesLogger = logger.child({ module: "creator-pledges" });
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { unwindCountedPledge } from "@/lib/payments/unwind-counted-pledge";
-import { requestDcRefund } from "@/lib/payments/divinitycoin/refunds";
+import { refundPledgeMoney, supportsPledgeRefund } from "@/lib/payments/refund-pledge";
 import {
   isCampaignClosedForRefunds,
   CARD_ACKNOWLEDGEMENT_REQUIRED_MESSAGE,
@@ -188,6 +188,9 @@ export async function PATCH(
       stripePaymentIntentId: string | null;
       stripeSetupIntentId: string | null;
       divinityCoinPaymentId: string | null;
+      whopPaymentId: string | null;
+      userId: string;
+      metadata: unknown;
       project: {
         id: string;
         title: string;
@@ -353,59 +356,51 @@ export async function PATCH(
       const refundAmountCents = Math.round(refundAmount * 100);
 
       // Handle based on payment processor
-      if (typedPledge.paymentProcessor === "DIVINITYCOIN") {
-        // DivinityCoin refund - call DC API to process Stripe refund on their end
+      if (supportsPledgeRefund(typedPledge.paymentProcessor)) {
+        // Refund through whichever processor took each charge: the
+        // checkout payment plus any add-on or balance payments (which are
+        // Whop payments once new payments are routed there, even on a
+        // Divinity Payments pledge).
+        const processorLabel = typedPledge.paymentProcessor === "WHOP" ? "Whop" : "Divinity Payments";
         try {
-          // Call DC's refund API - this processes the Stripe refund on DC's account
-          if (!typedPledge.divinityCoinPaymentId) {
-            return NextResponse.json({ error: "No DivinityCoin payment is recorded for this pledge" }, { status: 400 });
-          }
-          const dcResult = await requestDcRefund({
-            pledgeId: typedPledge.id,
-            paymentId: typedPledge.divinityCoinPaymentId,
+          const refund = await refundPledgeMoney({
+            pledge: typedPledge,
             amountCents: refundAmountCents,
             reason: reason || "Refunded by creator",
             requestedBy: "creator",
             purpose: "creator-pledge-refund",
-            idempotencyKey: `creator-pledge-refund:${typedPledge.id}:${typedPledge.divinityCoinPaymentId}:${refundAmountCents}`,
-            partial: isPartialRefund,
-            chargedCents: Math.round(totalPaid * 100),
+            description: isPartialRefund
+              ? `Partial refund ($${refundAmount.toFixed(2)} of $${totalPaid.toFixed(2)}) for pledge on "${typedPledge.project.title}"`
+              : `Refund for pledge on "${typedPledge.project.title}"`,
+            // refundPledgeMoney writes one ledger row per charge it refunds.
+            ledgerMetadata: {
+              creatorUserId: session.user.id,
+              projectId: typedPledge.projectId,
+              isPartialRefund,
+              totalPaid,
+            },
           });
 
-          if (!dcResult.success) {
-            creatorPledgesLogger.error({ err: String(dcResult.error), blocked: dcResult.blocked }, `[DivinityCoin Refund] DC API refund failed for pledge ${pledgeId}:`);
+          if (!refund.success) {
+            creatorPledgesLogger.error(
+              { err: String(refund.error), refundedCents: refund.refundedCents, parts: refund.parts, pledgeId },
+              "[Creator Refund] processor refund failed"
+            );
             return NextResponse.json(
-              { error: dcResult.error || "DivinityCoin refund failed", uncertain: !!dcResult.uncertain },
-              { status: dcResult.uncertain || dcResult.blocked === "uncertain" || dcResult.blocked === "in_flight" ? 409 : 400 }
+              {
+                error: refund.refundedCents > 0
+                  ? `Only $${(refund.refundedCents / 100).toFixed(2)} of $${refundAmount.toFixed(2)} could be refunded. ${refund.error || ""} Contact support before trying again.`
+                  : refund.error || "Refund failed",
+                uncertain: !!refund.uncertain,
+              },
+              { status: refund.uncertain ? 409 : 400 }
             );
           }
+          const whopRefundedAmount =
+            refund.parts.filter((part) => part.processor === "WHOP").reduce((sum, part) => sum + part.amountCents, 0) / 100;
 
           // Update pledge and project in a transaction
           await db.$transaction(async (tx) => {
-            // Create refund transaction record
-            await tx.divinityCoinTransaction.create({
-              data: {
-                userId: typedPledge.user.id,
-                pledgeId: typedPledge.id,
-                amount: -refundAmount,
-                type: "REFUND",
-                description: isPartialRefund
-                  ? `Partial refund ($${refundAmount.toFixed(2)} of $${totalPaid.toFixed(2)}) for pledge on "${typedPledge.project.title}"`
-                  : `Refund for pledge on "${typedPledge.project.title}"`,
-                metadata: JSON.stringify({
-                  creatorUserId: session.user.id,
-                  reason: reason || "Refunded by creator",
-                  projectId: typedPledge.projectId,
-                  divinityCoinPaymentId: typedPledge.divinityCoinPaymentId,
-                  dcRefundResult: dcResult.data,
-                  isPartialRefund,
-                  refundAmount,
-                  totalPaid,
-                  processedAt: new Date().toISOString(),
-                }),
-              },
-            });
-
             if (isPartialRefund) {
               // Partial refund: keep pledge COMPLETED, don't decrement project stats
               // Log the partial refund in fulfillment activity
@@ -414,9 +409,11 @@ export async function PATCH(
                   projectId: typedPledge.projectId,
                   type: "REFUND_ISSUED",
                   title: "Partial Refund Issued",
-                  description: `$${refundAmount.toFixed(2)} refunded to backer via DivinityCoin. Reason: ${reason || "Order adjustment"}`,
+                  description: `$${refundAmount.toFixed(2)} refunded to backer via ${processorLabel}. Reason: ${reason || "Order adjustment"}`,
                   pledgeId: typedPledge.id,
-                  metadata: { refundAmount, totalPaid, isPartialRefund: true, processor: "DIVINITYCOIN" },
+                  // whopAmount: how much of this came out of Whop, so each payout
+                  // page deducts only its own share (see processor-split.ts).
+                  metadata: { refundAmount, totalPaid, isPartialRefund: true, processor: typedPledge.paymentProcessor, whopAmount: whopRefundedAmount },
                 },
               });
             } else {
@@ -455,9 +452,9 @@ export async function PATCH(
                   projectId: typedPledge.projectId,
                   type: "REFUND_ISSUED",
                   title: "Full Refund Issued",
-                  description: `$${refundAmount.toFixed(2)} refunded to backer via DivinityCoin. Reason: ${reason || "Refunded by creator"}`,
+                  description: `$${refundAmount.toFixed(2)} refunded to backer via ${processorLabel}. Reason: ${reason || "Refunded by creator"}`,
                   pledgeId: typedPledge.id,
-                  metadata: { refundAmount, totalPaid, isPartialRefund: false, processor: "DIVINITYCOIN" },
+                  metadata: { refundAmount, totalPaid, isPartialRefund: false, processor: typedPledge.paymentProcessor, whopAmount: whopRefundedAmount },
                 },
               });
             }
@@ -468,7 +465,7 @@ export async function PATCH(
             await db.$executeRaw`UPDATE "Reward" SET "quantityClaimed" = GREATEST(0, "quantityClaimed" - 1) WHERE id = ${typedPledge.rewardId}`;
           }
 
-          creatorPledgesLogger.info(`[DivinityCoin Refund] Processed ${isPartialRefund ? "partial" : "full"} refund ($${refundAmount.toFixed(2)}) for pledge ${pledgeId} via DC API`);
+          creatorPledgesLogger.info(`[Creator Refund] Processed ${isPartialRefund ? "partial" : "full"} refund ($${refundAmount.toFixed(2)}) for pledge ${pledgeId} via DC API`);
 
           // Send refund notification email to backer (unless the
           // creator unchecked it in the refund dialog)
@@ -506,15 +503,15 @@ export async function PATCH(
 
           return NextResponse.json({
             success: true,
-            message: `${isPartialRefund ? "Partial refund" : "Refund"} processed successfully via DivinityCoin`,
+            message: `${isPartialRefund ? "Partial refund" : "Refund"} processed successfully`,
             refundedTo: "card",
             amount: refundAmount,
             isPartialRefund,
           });
         } catch (divinityError) {
-          creatorPledgesLogger.error({ err: String(divinityError) }, "DivinityCoin refund error:");
+          creatorPledgesLogger.error({ err: String(divinityError) }, "Creator refund error:");
           return NextResponse.json(
-            { error: "Failed to process DivinityCoin refund" },
+            { error: "Failed to process the refund" },
             { status: 500 }
           );
         }

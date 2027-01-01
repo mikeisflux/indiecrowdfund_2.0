@@ -7,6 +7,7 @@ import { db } from "@/lib/db";
 import { unlockThreshold, type UnlockAmount } from "@/lib/rewards/unlock";
 import { auth } from "@/lib/auth";
 import { getProjectStats, getProjectFundingSeries } from "@/lib/stats";
+import { checkoutProcessorFor } from "@/lib/payments/processor-policy";
 import { resolveCampaignDisplay } from "@/lib/currency";
 import { hasActiveCheckoutInvite, inviteBlockedReason } from "@/lib/pledges/checkout-invite";
 
@@ -265,6 +266,10 @@ export async function GET(
       projectType: project.projectType,
       campaignType: project.campaignType,
       paymentProcessor: project.paymentProcessor,
+      // Where a pledge made right now will be charged (routing policy). The
+      // pledge page renders its payment form from this. paymentProcessor
+      // stays the stored value: the campaign editor saves it back.
+      checkoutProcessor: await checkoutProcessorFor(project, liveStats.currentAmount),
       hasAdultContent: project.hasAdultContent,
       hasRiskyContent: project.hasRiskyContent,
       promoContentSfw: project.promoContentSfw,

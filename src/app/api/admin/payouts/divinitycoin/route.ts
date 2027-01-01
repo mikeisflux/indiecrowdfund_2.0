@@ -8,6 +8,7 @@ import { db } from "@/lib/db";
 import { sendPayoutCreatedEmail } from "@/lib/notifications/email-templates";
 import { loadChargebackCards } from "@/lib/payouts/chargeback-card-summary";
 import { computeDcPayoutMath, loadRecoveredCredits, applyRecoveredCredits, loadCreatorFundedRefunds } from "@/lib/payouts/project-balance";
+import { loadProjectRailTotals, emptyProjectRails } from "@/lib/payouts/processor-split";
 import {
   calculateDivinityCoinOwed,
   remainingToSettle,
@@ -293,14 +294,17 @@ export async function GET(request: NextRequest) {
     });
     const configuredPlatformFeeRate = platformSettings?.platformFee ? Number(platformSettings.platformFee) / 100 : 0.03;
 
+    const railTotals = await loadProjectRailTotals(projectIds);
+
     // Calculate stats and format the response
     const formattedProjects = projects.map((project) => {
       // Calculate total raised from completed pledges
       // Note: Full refunds (REFUNDED status) are already excluded from this query
-      const totalRaised = project.pledges.reduce(
-        (sum: number, pledge: { id: string; amount: unknown }) => sum + Number(pledge.amount),
-        0
-      );
+      // Only the money Divinity Payments holds. Pledges and add-ons paid
+      // through Whop (payment routing) are paid out from the Whop page.
+      const rails = railTotals.get(project.id) ?? emptyProjectRails();
+      const totalRaised = rails.other.raised;
+      const collectedOnWhop = rails.whop.raised;
 
       // Get refund data for this project
       const projectRefunds = refundsByProject.get(project.id) || {
@@ -327,10 +331,10 @@ export async function GET(request: NextRequest) {
 
       // Same math the recovery scan uses, so the red figure here is the
       // figure that gets charged to the creator's card.
-      const backerCount = project.pledges.length;
+      const backerCount = rails.other.backers;
       const math = computeDcPayoutMath({
         totalRaised,
-        partialRefundTotal: projectRefunds.partialRefundTotal,
+        partialRefundTotal: rails.other.partialRefunds,
         backerCount,
         bankCountry: project.creator.divinityCoinBankAccount?.bankCountry,
         platformFeeRate: configuredPlatformFeeRate,
@@ -371,6 +375,8 @@ export async function GET(request: NextRequest) {
         paymentProcessor: project.paymentProcessor,
         fundedAt: project.fundedAt,
         totalRaised,
+        // Shown as a note: this part of the campaign is on the Whop page.
+        collectedOnWhop,
         effectiveRevenue,
         processorFee,
         perTransactionFee,
@@ -745,32 +751,13 @@ export async function POST(request: NextRequest) {
     }
 
     // Fee breakdown for the email, and the inputs to the payout ceiling below.
-    const [totalRaised, backerCount, partialRefundActivities] = await Promise.all([
-      db.pledge.aggregate({
-        where: { projectId, status: "COMPLETED", deletedAt: null },
-        _sum: { amount: true },
-      }),
-      db.pledge.count({
-        where: { projectId, status: "COMPLETED", deletedAt: null },
-      }),
-      // Partial refunds do not change pledge status, so they have to be
-      // deducted separately — same source the GET projection reads.
-      db.fulfillmentActivity.findMany({
-        where: { projectId, type: "REFUND_ISSUED" },
-        select: { metadata: true },
-      }),
-    ]);
-    const grossAmount = Number(totalRaised._sum.amount || 0);
-
-    const partialRefundTotal = (partialRefundActivities as { metadata: unknown }[]).reduce(
-      (sum, activity) => {
-        const meta = activity.metadata as Record<string, unknown> | null;
-        if (!meta?.isPartialRefund) return sum;
-        const amount = Number(meta.refundAmount || 0);
-        return amount > 0 ? sum + amount : sum;
-      },
-      0
-    );
+    // Only the money Divinity Payments holds, and the partial refunds that
+    // came out of it: the same split the GET projection shows. Money this
+    // campaign took through Whop is settled from the Whop payouts page.
+    const rails = (await loadProjectRailTotals([projectId])).get(projectId) ?? emptyProjectRails();
+    const grossAmount = rails.other.raised;
+    const backerCount = rails.other.backers;
+    const partialRefundTotal = rails.other.partialRefunds;
     const payoutPlatformSettings = await db.platformSettings.findUnique({
       where: { id: "default" },
       select: { platformFee: true },

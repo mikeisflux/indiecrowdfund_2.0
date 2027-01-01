@@ -14,6 +14,7 @@ import {
 } from "@/lib/rewards/unlock";
 import { getDivinityCoinConfig, chargeDcSavedPaymentMethod, formatDeclineReason } from "@/lib/payments/divinitycoin";
 import { createWhopUpcharge } from "@/lib/payments/whop/upcharge";
+import { upchargeProcessorFor } from "@/lib/payments/processor-policy";
 
 export const dynamic = "force-dynamic";
 
@@ -218,7 +219,8 @@ export async function POST(
       );
     }
 
-    const paymentProcessor = pledge.project.paymentProcessor || "STRIPE";
+    // New money: ask the routing policy, not the campaign's stored processor.
+    const paymentProcessor = await upchargeProcessorFor(pledge.project.paymentProcessor);
 
     // ── Claim the "adding items" slot under a row lock ──
     // Two concurrent add-items POSTs for the same pledge (e.g. user double-

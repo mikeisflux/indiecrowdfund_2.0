@@ -487,7 +487,12 @@ export function usePledge() {
       } else if (result.whopSessionId) {
         // Whop flow: use sessionId for embedded checkout
         setWhopSessionId(result.whopSessionId);
+        // The server decides the processor when the pledge is created. If
+        // payment routing changed after this page loaded, follow the
+        // server so the matching payment form is shown.
+        setProject((p) => (p && p.paymentProcessor !== "WHOP" ? { ...p, paymentProcessor: "WHOP" } : p));
       } else if (result.type === "hosted_checkout" && result.checkoutUrl && result.sessionId) {
+        setProject((p) => (p && p.paymentProcessor === "WHOP" ? { ...p, paymentProcessor: "DIVINITYCOIN" } : p));
         // DivinityCoin white-label hosted checkout (Phase 2+,
         // gated by DIVINITYCOIN_HOSTED_CHECKOUT on the server).
         // We keep the user on indiecrowdfund.com and mount DC's
@@ -505,6 +510,7 @@ export function usePledge() {
         if (result.publishableKey && !dcStripePromise) setDcStripePromise(loadStripe(result.publishableKey));
         setClientSecret(result.clientSecret);
         setIntentType((result.type || "setup_intent") as "payment_intent" | "setup_intent");
+        setProject((p) => (p && p.paymentProcessor === "WHOP" ? { ...p, paymentProcessor: "DIVINITYCOIN" } : p));
       }
       setIsProcessing(false);
     } catch (err) {
@@ -554,7 +560,10 @@ export function usePledge() {
 
       const formattedProject: ProjectData = {
         id: projectData.id, title: projectData.title, slug: projectData.slug,
-        imageUrl: projectData.imageUrl || "", paymentProcessor: projectData.paymentProcessor || "STRIPE",
+        imageUrl: projectData.imageUrl || "",
+        // checkoutProcessor is where a pledge made now is charged; it can
+        // differ from the campaign's stored processor (payment routing).
+        paymentProcessor: projectData.checkoutProcessor || projectData.paymentProcessor || "STRIPE",
         campaignType: projectData.campaignType || "ALL_OR_NOTHING",
         hasAdultContent: projectData.hasAdultContent || false, estimatedDelivery: projectData.estimatedDelivery || "",
         currentAmount: projectData.currentAmount || 0, goalAmount: projectData.goalAmount || 0,

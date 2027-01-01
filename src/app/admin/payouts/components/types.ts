@@ -49,6 +49,13 @@ export interface CreatorProject {
   paymentProcessor?: string;
   fundedAt: string | null;
   totalRaised: number;
+  /** Divinity Payments rows: money this campaign took through Whop (paid out from the Whop tab). */
+  collectedOnWhop?: number;
+  /** Whop rows: the campaign's own processor, and the money it holds there. */
+  campaignProcessor?: string;
+  collectedElsewhere?: number;
+  /** Whop rows: bank details will be copied from Divinity Payments at the first settlement. */
+  bankDetailsFromDivinityPayments?: boolean;
   effectiveRevenue: number;
   processorFee: number;
   perTransactionFee: number;

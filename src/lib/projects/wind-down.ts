@@ -2,6 +2,7 @@ import { db } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { formatError } from "@/lib/errors";
 import { callDivinityCoinAPI } from "@/lib/payments/divinitycoin";
+import { refundWhopPledge, readWhopPayments } from "@/lib/payments/whop/refunds";
 import { unwindCountedPledge } from "@/lib/payments/unwind-counted-pledge";
 import { getPayPalConfig, getPayPalAccessToken } from "@/lib/payments/paypal";
 import { sendPledgeCancellationEmail } from "@/lib/email/email-templates-pledge";
@@ -31,7 +32,10 @@ export interface WindDownResult {
   stripeCancelled: number;
   paypalCancelled: number;
   whopPendingCancelled: number;
-  /** Charged Whop pledges: reversal has to be done in the Whop dashboard. */
+  /** Charged Whop pledges refunded through Whop. */
+  whopRefunded: number;
+  whopRefundedAmount: number;
+  /** Charged Whop pledges Whop would not refund: reverse these in the Whop dashboard. */
   whopNeedsManualRefund: number;
   backersEmailed: number;
   creatorEmailed: boolean;
@@ -85,6 +89,8 @@ export async function windDownProject(input: {
     stripeCancelled: 0,
     paypalCancelled: 0,
     whopPendingCancelled: 0,
+    whopRefunded: 0,
+    whopRefundedAmount: 0,
     whopNeedsManualRefund: 0,
     backersEmailed: 0,
     creatorEmailed: false,
@@ -136,7 +142,13 @@ export async function windDownProject(input: {
   result.paypalCancelled = (await cancelPaypalAuthorizedPledges(project.id, reasonText)).count;
   result.whopPendingCancelled = (await cancelWhopPledges(project.id, reasonText)).count;
 
-  // 3. Charged Whop pledges cannot be reversed from here.
+  // 3. Charged Whop pledges → refund at Whop, then REFUNDED here. Any that
+  //    Whop will not refund stay COMPLETED and are reported for a manual
+  //    reversal in the Whop dashboard.
+  const whopRefund = await refundWhopChargedPledges(project.id, project.title, reasonText, projectPath);
+  result.whopRefunded = whopRefund.count;
+  result.whopRefundedAmount = whopRefund.totalAmount;
+  result.backersEmailed += whopRefund.emailed;
   result.whopNeedsManualRefund = await db.pledge.count({
     where: { projectId: project.id, paymentProcessor: "WHOP", status: "COMPLETED", deletedAt: null },
   });
@@ -163,7 +175,7 @@ export async function windDownProject(input: {
         raisedAmount: Number(project.currentAmount),
         cause: input.cause,
         note: input.note?.trim() || null,
-        refundedCount: result.dcRefunded + result.dcPendingCancelled + result.stripeCancelled + result.paypalCancelled + result.whopPendingCancelled,
+        refundedCount: result.dcRefunded + result.whopRefunded + result.dcPendingCancelled + result.stripeCancelled + result.paypalCancelled + result.whopPendingCancelled,
       }).catch((err) => {
         log.warn({ err: String(err), projectId: project.id }, "wind-down creator email failed");
         return { success: false };
@@ -188,7 +200,8 @@ export async function retryWindDownRefunds(projectId: string): Promise<{ count: 
   if (!project) return { count: 0, totalAmount: 0 };
   const projectPath = project.creator.vanityUrl ? `/projects/${project.creator.vanityUrl}/${project.slug}` : `/projects/${project.slug}`;
   const r = await refundDivinityCoinPledges(project.id, project.title, "Campaign closed", projectPath);
-  return { count: r.count, totalAmount: r.totalAmount };
+  const w = await refundWhopChargedPledges(project.id, project.title, "Campaign closed", projectPath);
+  return { count: r.count + w.count, totalAmount: r.totalAmount + w.totalAmount };
 }
 
 // ── Per-processor helpers ─────────────────────────────────────────────────
@@ -226,7 +239,7 @@ export async function refundDivinityCoinPledges(
 ): Promise<{ count: number; totalAmount: number; failed: number; emailed: number }> {
   const pledges = await db.pledge.findMany({
     where: { projectId, paymentProcessor: "DIVINITYCOIN", status: "COMPLETED", deletedAt: null },
-    select: { id: true, userId: true, amount: true, rewardId: true, divinityCoinPaymentId: true, confirmationEmailSent: true },
+    select: { id: true, userId: true, amount: true, rewardId: true, divinityCoinPaymentId: true, confirmationEmailSent: true, whopPaymentId: true, metadata: true },
   });
   let count = 0;
   let totalAmount = 0;
@@ -235,6 +248,17 @@ export async function refundDivinityCoinPledges(
   for (const pledge of pledges) {
     try {
       const amount = Number(pledge.amount);
+      // Add-ons, upgrades and balances paid after new payments moved to
+      // Whop are Whop payments on this pledge. Return those first; the
+      // release below only reaches the Divinity Payments charge.
+      if (readWhopPayments(pledge.metadata).length > 0) {
+        const extras = await refundWhopPledge({ pledge, amountCents: Math.round(amount * 100), extrasOnly: true, upTo: true });
+        if (!extras.success) {
+          failed++;
+          log.error({ err: extras.error, pledgeId: pledge.id }, "Whop add-on refund failed; pledge left COMPLETED for retry");
+          continue;
+        }
+      }
       const dcResult = await callDivinityCoinAPI("release", {
         pledgeId: pledge.id,
         paymentId: pledge.divinityCoinPaymentId,
@@ -288,6 +312,81 @@ export async function refundDivinityCoinPledges(
         failed++;
         log.error({ err: formatError(error), pledgeId: pledge.id }, "Error refunding pledge");
       }
+    }
+  }
+  return { count, totalAmount, failed, emailed };
+}
+
+/**
+ * Refund every charged Whop pledge: the checkout payment and any later
+ * payments recorded against it. A pledge Whop will not refund stays
+ * COMPLETED so it is retried and shows up as needing a manual reversal.
+ */
+export async function refundWhopChargedPledges(
+  projectId: string,
+  projectTitle: string,
+  reasonText: string,
+  projectPath: string
+): Promise<{ count: number; totalAmount: number; failed: number; emailed: number }> {
+  const pledges = await db.pledge.findMany({
+    where: { projectId, paymentProcessor: "WHOP", status: "COMPLETED", deletedAt: null },
+    select: { id: true, userId: true, amount: true, rewardId: true, whopPaymentId: true, metadata: true },
+  });
+  let count = 0;
+  let totalAmount = 0;
+  let failed = 0;
+  let emailed = 0;
+  for (const pledge of pledges) {
+    try {
+      const amount = Number(pledge.amount);
+      const refund = await refundWhopPledge({ pledge });
+      if (!refund.success) {
+        failed++;
+        log.error({ err: refund.error, pledgeId: pledge.id, uncertain: !!refund.uncertain }, "Whop refund failed; pledge left COMPLETED");
+        continue;
+      }
+      const refunded = refund.refundedCents / 100;
+      await db.$transaction(async (tx) => {
+        const cas = await tx.pledge.updateMany({
+          where: { id: pledge.id, status: "COMPLETED" },
+          data: { status: "REFUNDED", lastFailureReason: reasonText },
+        });
+        // The Whop refund webhook can get here first; the money is back
+        // either way, so still write the ledger row below.
+        if (cas.count === 1 && pledge.rewardId) {
+          await tx.$executeRaw`UPDATE "Reward" SET "quantityClaimed" = GREATEST(0, "quantityClaimed" - 1) WHERE id = ${pledge.rewardId}`;
+        }
+        await tx.divinityCoinTransaction.create({
+          data: {
+            userId: pledge.userId,
+            pledgeId: pledge.id,
+            amount: -refunded,
+            type: "REFUND",
+            description: `Refund for closed campaign "${projectTitle}"`,
+            metadata: JSON.stringify({
+              processor: "WHOP",
+              reason: reasonText,
+              projectId,
+              whopPayments: refund.refunds,
+              timestamp: new Date().toISOString(),
+            }),
+          },
+        });
+      });
+      count++;
+      totalAmount += refunded;
+      await createNotification({
+        userId: pledge.userId,
+        type: "PLEDGE_REFUNDED",
+        title: "Your pledge has been refunded",
+        message: `"${projectTitle}" was closed and your $${refunded.toFixed(2)} pledge has been refunded to your card.`,
+        actionUrl: "/dashboard/backer?tab=backed",
+        projectId,
+      }).catch(() => {});
+      if (await emailBacker(pledge, projectTitle, true, projectPath)) emailed++;
+    } catch (error) {
+      failed++;
+      log.error({ err: formatError(error), pledgeId: pledge.id }, "Error refunding Whop pledge");
     }
   }
   return { count, totalAmount, failed, emailed };

@@ -88,6 +88,25 @@ export async function createWhopPayment({
     throw new Error("You have already backed this project. Visit your backer dashboard to manage your pledge.");
   }
 
+  // A pledge saved on another processor that is not charged yet (an
+  // All-or-Nothing pledge with a card on file at Divinity Payments) is
+  // still a pledge. Once the campaign crosses its goal new checkouts come
+  // here, and without this the same backer could pledge twice.
+  const committedElsewhere = await db.pledge.findFirst({
+    where: {
+      userId,
+      projectId,
+      deletedAt: null,
+      status: "PENDING",
+      paymentProcessor: { not: "WHOP" },
+      OR: [{ confirmationEmailSent: true }, { divinityCoinPaymentMethodId: { not: null } }],
+    },
+    select: { id: true },
+  });
+  if (committedElsewhere) {
+    throw new Error("You have already backed this project. Visit your backer dashboard to manage your pledge.");
+  }
+
   // Clear stale pending Whop carts for this user+project — but ONLY
   // genuinely stale ones. This used to delete EVERY PENDING Whop pledge
   // with no age or payment-evidence guard, so a backer double-opening

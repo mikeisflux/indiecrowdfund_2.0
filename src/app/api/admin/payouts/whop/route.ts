@@ -5,6 +5,7 @@ import { logger } from "@/lib/logger";
 const adminPayoutsWhopLogger = logger.child({ module: "admin-payouts-whop" });
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { loadProjectRailTotals, emptyProjectRails, projectIdsWithWhopMoney, ensureWhopBankAccount } from "@/lib/payouts/processor-split";
 import { loadChargebackCards } from "@/lib/payouts/chargeback-card-summary";
 import { loadRecoveredCredits, loadCreatorFundedRefunds } from "@/lib/payouts/project-balance";
 import { computeWhopPayoutMath } from "@/lib/payouts/whop-balance";
@@ -35,9 +36,12 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get("status");
 
     const now = new Date();
+    // Whop campaigns, plus campaigns on another processor that took money
+    // through Whop once new payments were routed there.
+    const routedProjectIds = await projectIdsWithWhopMoney();
     const where: Record<string, unknown> = {
-      paymentProcessor: "WHOP",
       deletedAt: null,
+      AND: [{ OR: [{ paymentProcessor: "WHOP" }, { id: { in: routedProjectIds } }] }],
       OR: [
         { status: { in: ["FUNDED", "FAILED"] } },
         { status: "LIVE", fundedAt: { not: null }, endDate: { lt: now } },
@@ -45,15 +49,13 @@ export async function GET(request: NextRequest) {
     };
 
     if (search) {
-      where.AND = [
-        {
-          OR: [
-            { title: { contains: search, mode: "insensitive" } },
-            { creator: { name: { contains: search, mode: "insensitive" } } },
-            { creator: { email: { contains: search, mode: "insensitive" } } },
-          ],
-        },
-      ];
+      (where.AND as unknown[]).push({
+        OR: [
+          { title: { contains: search, mode: "insensitive" } },
+          { creator: { name: { contains: search, mode: "insensitive" } } },
+          { creator: { email: { contains: search, mode: "insensitive" } } },
+        ],
+      });
     }
 
     const projects = await db.project.findMany({
@@ -69,6 +71,20 @@ export async function GET(request: NextRequest) {
             email: true,
             image: true,
             whopBankAccount: {
+              select: {
+                id: true,
+                bankNameDisplay: true,
+                accountLastFour: true,
+                accountType: true,
+                isVerified: true,
+                verifiedAt: true,
+                bankCountry: true,
+              },
+            },
+            // Fallback for a creator who only ever saved bank details for
+            // Divinity Payments: those are copied to the Whop payout
+            // account when the first Whop settlement is created.
+            divinityCoinBankAccount: {
               select: {
                 id: true,
                 bankNameDisplay: true,
@@ -179,8 +195,13 @@ export async function GET(request: NextRequest) {
     const whopPayoutPlatformSettings = await db.platformSettings.findUnique({ where: { id: "default" }, select: { platformFee: true } });
     const whopPlatformFeeRate = whopPayoutPlatformSettings?.platformFee ? Number(whopPayoutPlatformSettings.platformFee) / 100 : 0.03;
 
+    const railTotals = await loadProjectRailTotals(projectIds);
+
     const formattedProjects = projects.map((project) => {
-      const totalRaised = project.pledges.reduce((sum: number, pledge: { id: string; amount: unknown }) => sum + Number(pledge.amount), 0);
+      // Only the money Whop holds. On a campaign set to another processor
+      // that is the pledges and add-ons paid after payments were routed here.
+      const rails = railTotals.get(project.id) ?? emptyProjectRails();
+      const totalRaised = rails.whop.raised;
       const projectRefunds = refundsByProject.get(project.id) || {
         fullRefundTotal: 0, fullRefundCount: 0, partialRefundTotal: 0, partialRefundCount: 0, totalRefunded: 0, refunds: [],
       };
@@ -193,12 +214,15 @@ export async function GET(request: NextRequest) {
 
       // Shared Whop payout math (see whop-balance.ts), so the figure here
       // and the credit a creator-funded refund records agree to the cent.
-      const backerCount = project.pledges.length;
+      // Whop's per-transaction fee is charged on every card payment, so
+      // an add-on payment counts as well as a checkout.
+      const backerCount = rails.whop.transactions;
+      const bankAccount = project.creator.whopBankAccount ?? project.creator.divinityCoinBankAccount;
       const math = computeWhopPayoutMath({
         totalRaised,
-        partialRefundTotal: projectRefunds.partialRefundTotal,
+        partialRefundTotal: rails.whop.partialRefunds,
         backerCount,
-        bankCountry: project.creator.whopBankAccount?.bankCountry,
+        bankCountry: bankAccount?.bankCountry,
         platformFeeRate: whopPlatformFeeRate,
         amountSettled,
         recoveredCredit: recoveredCredits.get(project.id)?.charged || 0,
@@ -211,8 +235,6 @@ export async function GET(request: NextRequest) {
         wireFee: math.wireFee,
         currencyConversionFee: math.currencyConversionFee,
       };
-
-      const bankAccount = project.creator.whopBankAccount;
 
       return {
         id: project.id,
@@ -231,6 +253,11 @@ export async function GET(request: NextRequest) {
         imageUrl: project.imageUrl,
         status: project.status,
         paymentProcessor: "WHOP",
+        // The campaign's own setting. When it is not WHOP this row is only
+        // the part of the campaign that was collected through Whop.
+        campaignProcessor: project.paymentProcessor,
+        collectedElsewhere: rails.other.raised,
+        bankDetailsFromDivinityPayments: !project.creator.whopBankAccount && !!project.creator.divinityCoinBankAccount,
         fundedAt: project.fundedAt,
         totalRaised,
         effectiveRevenue,
@@ -344,10 +371,15 @@ export async function POST(request: NextRequest) {
     });
 
     if (!project) return NextResponse.json({ error: "Project not found" }, { status: 404 });
-    const whopBankAccount = project.creator.whopBankAccount;
+    // A creator whose campaign was set up on Divinity Payments has bank
+    // details there; they are carried over rather than asked for again.
+    const whopBankAccount = project.creator.whopBankAccount ?? (await ensureWhopBankAccount(project.creator.id));
     if (!whopBankAccount) {
-      return NextResponse.json({ error: "Creator has no Whop bank account on file" }, { status: 400 });
+      return NextResponse.json({ error: "Creator has no bank account on file" }, { status: 400 });
     }
+
+    // What Whop actually collected for this campaign.
+    const whopRail = ((await loadProjectRailTotals([projectId])).get(projectId) ?? emptyProjectRails()).whop;
 
     // Grant Program gate: funds are disbursed as grants, so a settlement
     // cannot be created until the creator has signed the grant agreement.
@@ -390,18 +422,14 @@ export async function POST(request: NextRequest) {
         // Never pay out more than ever came in. The exact owed figure (after
         // fees and refunds) is what the listing shows as Max; this is the
         // server-side ceiling so a typo can't exceed gross receipts.
-        const [paid, gross] = await Promise.all([
-          tx.whopSettlement.aggregate({
-            where: { projectId, status: { in: ["PENDING", "INITIATED", "PROCESSING", "COMPLETED"] } },
-            _sum: { amount: true },
-          }),
-          tx.pledge.aggregate({
-            where: { projectId, status: "COMPLETED", deletedAt: null },
-            _sum: { amount: true },
-          }),
-        ]);
+        const paid = await tx.whopSettlement.aggregate({
+          where: { projectId, status: { in: ["PENDING", "INITIATED", "PROCESSING", "COMPLETED"] } },
+          _sum: { amount: true },
+        });
         const alreadyPaid = Number(paid._sum.amount ?? 0);
-        const grossRaised = Number(gross._sum.amount ?? 0);
+        // Receipts on Whop only: money this campaign holds on another
+        // processor is settled from that processor's page.
+        const grossRaised = whopRail.raised;
         if (alreadyPaid + Number(amount) > grossRaised + 0.01) {
           throw new Error(`SETTLEMENT_EXCEEDS_RECEIPTS:${(grossRaised - alreadyPaid).toFixed(2)}`);
         }

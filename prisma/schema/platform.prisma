@@ -69,6 +69,15 @@ model PlatformSettings {
   whopWebhookSecret String?
   whopEnvironment   String  @default("production") // "production" or "sandbox"
 
+  // Payment routing. When true, every NEW payment on a Divinity Payments
+  // campaign (checkout, add-ons, upgrades, balances, survey charges) is taken
+  // through Whop instead. Money already collected through Divinity Payments
+  // keeps its own refund, dispute and payout paths. Turned on from
+  // Admin → Settings → Payments, which tests the Whop connection first.
+  // See src/lib/payments/processor-policy.ts.
+  routeNewPaymentsToWhop   Boolean   @default(false)
+  routeNewPaymentsToWhopAt DateTime?
+
   // NMI Settings (Network Merchants Inc — direct-post gateway)
   // Used for goal-based all-or-nothing via Customer Vault tokenize-on-pledge,
   // charge-on-success pattern. Lives alongside Stripe etc.; selection is

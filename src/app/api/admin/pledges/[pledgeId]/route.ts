@@ -7,6 +7,7 @@ import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { handlePaymentSucceeded, verifyDcPayment, getDcCheckoutSession } from "@/lib/payments/divinitycoin";
 import { requestDcRefund } from "@/lib/payments/divinitycoin/refunds";
+import { refundWhopPledge, readWhopPayments } from "@/lib/payments/whop/refunds";
 import { getPayPalConfig, getPayPalAccessToken } from "@/lib/payments/paypal";
 import { sendPledgeConfirmationEmail } from "@/lib/email";
 import { isAdmin } from "@/lib/auth-helpers";
@@ -377,15 +378,39 @@ export async function PATCH(
         try {
           const refundAmount = Number(pledge.amount);
 
-          const dcResult = await requestDcRefund({
+          // Add-ons, upgrades and balances paid after new payments moved
+          // to Whop are Whop payments on this pledge. Return those first;
+          // Divinity Payments is only asked for what it holds.
+          let whopExtraCents = 0;
+          if (readWhopPayments(pledge.metadata).length > 0) {
+            const extras = await refundWhopPledge({
+              pledge,
+              amountCents: Math.round(refundAmount * 100),
+              extrasOnly: true,
+              upTo: true,
+            });
+            if (!extras.success) {
+              return NextResponse.json(
+                { error: `The Whop part of this order could not be refunded: ${extras.error}`, uncertain: !!extras.uncertain },
+                { status: extras.uncertain ? 409 : 400 }
+              );
+            }
+            whopExtraCents = extras.refundedCents;
+          }
+          const dcCents = Math.max(0, Math.round(refundAmount * 100) - whopExtraCents);
+
+          const dcResult = dcCents === 0
+            ? { success: true as const, data: null, error: undefined, uncertain: false, blocked: undefined }
+            : await requestDcRefund({
             pledgeId: pledge.id,
             paymentId: pledge.divinityCoinPaymentId,
-            amountCents: Math.round(refundAmount * 100),
+            amountCents: dcCents,
             reason: reason || "Refunded by admin",
             requestedBy: "admin",
             purpose: "admin-pledge-refund",
             idempotencyKey: `admin-pledge-refund:${pledge.id}:${pledge.divinityCoinPaymentId}`,
-            chargedCents: Math.round(refundAmount * 100),
+            chargedCents: dcCents,
+            partial: whopExtraCents > 0,
             force: body.force === true,
           });
 
@@ -562,9 +587,38 @@ export async function PATCH(
         }
       }
 
-      // Whop refund — mark as refunded in DB; actual payment reversal must be done via Whop dashboard
+      // Whop refund: send the money back through Whop, then mark the
+      // pledge. If Whop will not refund it (no payment id on file, or it
+      // was already reversed in the Whop dashboard) the pledge is still
+      // marked and the admin is told to finish the reversal in Whop.
       if (pledge.paymentProcessor === "WHOP") {
         try {
+          const whopRefund = await refundWhopPledge({ pledge });
+          if (!whopRefund.success && whopRefund.uncertain) {
+            return NextResponse.json(
+              { error: whopRefund.error, uncertain: true },
+              { status: 409 }
+            );
+          }
+          const whopRefundedAmount = whopRefund.refundedCents / 100;
+          if (whopRefund.success) {
+            await db.divinityCoinTransaction.create({
+              data: {
+                userId: pledge.user.id,
+                pledgeId: pledge.id,
+                amount: -whopRefundedAmount,
+                type: "REFUND",
+                description: `Refund for pledge on "${pledge.project.title}" (admin)`,
+                metadata: JSON.stringify({
+                  processor: "WHOP",
+                  adminUserId: session.user.id,
+                  reason: reason || "Refunded by admin",
+                  whopPayments: whopRefund.refunds,
+                  processedAt: new Date().toISOString(),
+                }),
+              },
+            }).catch((err: unknown) => adminPledgesLogger.error({ err: String(err), pledgeId }, "Whop refund ledger row failed"));
+          }
           // CAS to prevent double-decrement on concurrent admin clicks
           let wonCas = false;
           await db.$transaction(async (tx) => {
@@ -599,9 +653,12 @@ export async function PATCH(
 
           return NextResponse.json({
             success: true,
-            message: wonCas
-              ? "Whop pledge marked as refunded. Please also process the payment reversal in your Whop dashboard."
-              : "Whop pledge was already marked as refunded by a concurrent action. Please verify the Whop payment reversal status in your Whop dashboard.",
+            message: whopRefund.success
+              ? `$${whopRefundedAmount.toFixed(2)} refunded to the backer through Whop and the pledge marked as refunded.`
+              : wonCas
+                ? `Pledge marked as refunded, but Whop did not send the money back (${whopRefund.error}). Reverse the payment in your Whop dashboard.`
+                : "Whop pledge was already marked as refunded by a concurrent action. Please verify the Whop payment reversal status in your Whop dashboard.",
+            refundedAtProcessor: whopRefund.success,
           });
         } catch (whopError) {
           adminPledgesLogger.error({ err: String(whopError) }, "Whop admin refund error:");

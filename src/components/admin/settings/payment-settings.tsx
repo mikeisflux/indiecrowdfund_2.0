@@ -10,6 +10,7 @@ import { Switch } from "@/components/ui/switch";
 import { TabsContent } from "@/components/ui/tabs";
 import { SecureKeyInput } from "@/components/ui/secure-key-input";
 import { Eye, EyeOff } from "lucide-react";
+import { PaymentRoutingCard } from "./payment-routing-card";
 import {
   Select,
   SelectContent,
@@ -67,6 +68,10 @@ export function PaymentSettings({ settings, onSettingsChange, onSave }: PaymentS
 
   return (
     <TabsContent value="payments" className="mt-6 space-y-6">
+      {/* Where new payments go. Self-contained: it saves through its own
+          endpoint, not the settings form below. */}
+      <PaymentRoutingCard />
+
       {/* Show All Keys Toggle */}
       <div className="flex justify-end">
         <Button

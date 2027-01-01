@@ -7,6 +7,7 @@ import { db } from "@/lib/db";
 import { getDivinityCoinConfig } from "@/lib/payments/divinitycoin";
 import { createWhopUpcharge } from "@/lib/payments/whop/upcharge";
 import { currentBalanceDue } from "@/lib/indiekit/balance-request";
+import { upchargeProcessorFor } from "@/lib/payments/processor-policy";
 
 // GET - Fetch balance payment details by token
 export async function GET(req: NextRequest) {
@@ -99,7 +100,9 @@ export async function GET(req: NextRequest) {
       projectTitle: pledge.project.title,
       projectSlug: pledge.project.slug,
       backerName: pledge.user.name || "Backer",
-      paymentProcessor: pledge.project.paymentProcessor || "STRIPE",
+      // The processor this balance will be PAID through (routing policy),
+      // which is not necessarily the one the order was placed on.
+      paymentProcessor: await upchargeProcessorFor(pledge.project.paymentProcessor),
       reason: typeof meta.balanceDueReason === "string" ? meta.balanceDueReason : null,
       breakdown,
       balanceDue,
@@ -183,7 +186,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Nothing is owed on this order. It is paid in full." }, { status: 400 });
     }
 
-    if (pledge.project.paymentProcessor === "DIVINITYCOIN") {
+    // New money: the routing policy picks the processor.
+    const balanceProcessor = await upchargeProcessorFor(pledge.project.paymentProcessor);
+
+    if (balanceProcessor === "DIVINITYCOIN") {
       // For DivinityCoin, create payment through their API
       let dcConfig;
       try {
@@ -293,7 +299,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    if (pledge.project.paymentProcessor === "WHOP") {
+    if (balanceProcessor === "WHOP") {
       // Same path the survey add-on upcharge uses: a one-time Whop checkout
       // configuration tagged as an upcharge on this pledge. The page mounts
       // Whop's embed with it; /confirm verifies the payment via Whop's API.
@@ -312,7 +318,9 @@ export async function POST(req: NextRequest) {
         const freshMeta = (fresh?.metadata as Record<string, unknown>) || {};
         await tx.pledge.update({
           where: { id: pledge.id },
-          data: { metadata: { ...freshMeta, balanceWhopCheckoutId: sessionId } },
+          // balanceWhopAmount lets the confirm step record what this Whop
+          // payment was for, so a later refund can find it.
+          data: { metadata: { ...freshMeta, balanceWhopCheckoutId: sessionId, balanceWhopAmount: balanceDue } },
         });
       });
 

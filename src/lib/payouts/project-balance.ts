@@ -1,4 +1,5 @@
 import { db } from "@/lib/db";
+import { loadProjectRailTotals, emptyProjectRails } from "@/lib/payouts/processor-split";
 import { calculateInternationalFees } from "@/lib/payouts/international-fees";
 
 // The one place the DivinityCoin payout math lives. The admin payouts
@@ -264,21 +265,15 @@ export async function loadDcProjectBalance(projectId: string): Promise<
           divinityCoinBankAccount: { select: { bankCountry: true } },
         },
       },
-      pledges: { where: { status: "COMPLETED", deletedAt: null }, select: { amount: true } },
       divinityCoinSettlements: { where: { status: "COMPLETED" }, select: { amount: true } },
     },
   });
   if (!project) return null;
 
-  const refundActivities = await db.fulfillmentActivity.findMany({
-    where: { projectId, type: "REFUND_ISSUED" },
-    select: { metadata: true },
-  });
-  let partialRefundTotal = 0;
-  for (const a of refundActivities) {
-    const meta = a.metadata as { isPartialRefund?: boolean; refundAmount?: number | string } | null;
-    if (meta?.isPartialRefund) partialRefundTotal = r2(partialRefundTotal + Number(meta.refundAmount || 0));
-  }
+  // Only the money Divinity Payments holds; the part of this campaign
+  // collected through Whop is on the Whop payout page.
+  const rails = (await loadProjectRailTotals([projectId])).get(projectId) ?? emptyProjectRails();
+  const partialRefundTotal = rails.other.partialRefunds;
 
   const [platformFeeRate, credits] = await Promise.all([
     loadPlatformFeeRate(),
@@ -286,9 +281,9 @@ export async function loadDcProjectBalance(projectId: string): Promise<
   ]);
 
   const math = computeDcPayoutMath({
-    totalRaised: project.pledges.reduce((s: number, p: { amount: unknown }) => s + Number(p.amount), 0),
+    totalRaised: rails.other.raised,
     partialRefundTotal,
-    backerCount: project.pledges.length,
+    backerCount: rails.other.backers,
     bankCountry: project.creator.divinityCoinBankAccount?.bankCountry,
     platformFeeRate,
     amountSettled: project.divinityCoinSettlements.reduce((s: number, x: { amount: unknown }) => s + Number(x.amount), 0),

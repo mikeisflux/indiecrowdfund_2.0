@@ -21,6 +21,7 @@ import {
   unlockThreshold,
 } from "@/lib/rewards/unlock";
 import { createWhopPayment } from "@/lib/payments/whop";
+import { checkoutProcessorFor } from "@/lib/payments/processor-policy";
 import { isEmailVerificationRequired } from "@/lib/email";
 import { cookies } from "next/headers";
 import { logger } from "@/lib/logger";
@@ -358,15 +359,22 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      // Which processor takes this payment. Not simply the campaign's own:
+      // see processor-policy.ts (a Divinity Payments campaign checks out
+      // through Whop while the platform routing switch is on).
+      const checkoutProcessor = await checkoutProcessorFor(project, liveRaised);
+
       // Check payment processor and route accordingly
-      if (project.paymentProcessor === "DIVINITYCOIN") {
+      if (checkoutProcessor === "DIVINITYCOIN") {
         // Check for existing COMPLETED pledge (user already backed this project)
+        // Any processor: with payment routing a campaign's pledges can sit
+        // on more than one, and a backer who paid through Whop has backed
+        // this project just the same.
         const completedPledge = await db.pledge.findFirst({
           where: {
             userId: session.user.id,
             deletedAt: null,
             projectId: data.projectId,
-            paymentProcessor: "DIVINITYCOIN",
             status: "COMPLETED",
           },
         });
@@ -895,7 +903,7 @@ export async function POST(req: NextRequest) {
       }
 
       // Whop payment processor
-      if (project.paymentProcessor === "WHOP") {
+      if (checkoutProcessor === "WHOP") {
         try {
           const result = await createWhopPayment({
             projectId: data.projectId,

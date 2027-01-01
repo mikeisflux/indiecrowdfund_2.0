@@ -177,14 +177,14 @@ export function ProjectDetailDialog({
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "Wind-down failed");
       const parts = [
-        `${data.dcRefunded} refunded ($${Number(data.dcRefundedAmount || 0).toFixed(2)})`,
+        `${(data.dcRefunded || 0) + (data.whopRefunded || 0)} refunded ($${(Number(data.dcRefundedAmount || 0) + Number(data.whopRefundedAmount || 0)).toFixed(2)})`,
         `${(data.dcPendingCancelled || 0) + (data.stripeCancelled || 0) + (data.paypalCancelled || 0) + (data.whopPendingCancelled || 0)} uncharged pledges released`,
         `${data.backersEmailed} backers emailed`,
         data.creatorEmailed ? "creator emailed" : "creator NOT emailed",
       ];
       toast.success(`Campaign closed — ${parts.join(", ")}`);
       if (data.dcRefundFailed > 0) toast.error(`${data.dcRefundFailed} refund(s) failed at DivinityCoin — use Retry refunds on this campaign`);
-      if (data.whopNeedsManualRefund > 0) toast.warning(`${data.whopNeedsManualRefund} Whop payment(s) must be reversed in the Whop dashboard`);
+      if (data.whopNeedsManualRefund > 0) toast.warning(`${data.whopNeedsManualRefund} Whop payment(s) could not be refunded automatically. Use Retry refunds, or reverse them in the Whop dashboard`);
       setWindDownOpen(false);
       setWindDownReason("");
       setWindDownConfirm("");
@@ -508,6 +508,26 @@ export function ProjectDetailDialog({
                     <span>Total Raised (Completed Pledges)</span>
                     <span className="font-medium">{formatCurrency(selectedProject.totalRaised)}</span>
                   </div>
+                  {(selectedProject.collectedOnWhop ?? 0) > 0 && (
+                    <p className="text-xs text-amber-600 dark:text-amber-400">
+                      This is only the money Divinity Payments collected. Another{" "}
+                      {formatCurrency(selectedProject.collectedOnWhop ?? 0)} was collected through Whop and is paid
+                      out from the Whop tab.
+                    </p>
+                  )}
+                  {selectedProject.campaignProcessor && selectedProject.campaignProcessor !== "WHOP" && (
+                    <p className="text-xs text-amber-600 dark:text-amber-400">
+                      This is only the money Whop collected for this campaign.
+                      {(selectedProject.collectedElsewhere ?? 0) > 0 &&
+                        ` Another ${formatCurrency(selectedProject.collectedElsewhere ?? 0)} is on the campaign's original processor and is paid out from its own tab.`}
+                    </p>
+                  )}
+                  {selectedProject.bankDetailsFromDivinityPayments && (
+                    <p className="text-xs text-muted-foreground">
+                      The creator&apos;s bank details are the ones saved for Divinity Payments. They are copied to the
+                      Whop payout account when you create the first settlement.
+                    </p>
+                  )}
                   {selectedProject.totalRefunded > 0 && (
                     <>
                       {selectedProject.fullRefundTotal > 0 && (

@@ -7,6 +7,7 @@ import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { callDivinityCoinAPI } from "@/lib/payments/divinitycoin";
 import { verifyWhopUpchargePayment } from "@/lib/payments/whop/upcharge";
+import { withWhopPayment } from "@/lib/payments/whop/refunds";
 
 /**
  * POST /api/pledges/[pledgeId]/confirm-add-items
@@ -100,6 +101,9 @@ export async function POST(
     //   DC:     Stripe-style PaymentIntent ID
     //   WHOP:   Whop checkout configuration ID
     const paymentMethod = pendingItems.paymentMethod || "DIVINITYCOIN";
+    // Set when the money was taken on Whop; recorded on the pledge below so
+    // a later refund can find this payment (see whop/refunds.ts).
+    let whopPaymentId: string | null = null;
 
     if (!pendingItems.paymentIntentId) {
       return NextResponse.json(
@@ -129,6 +133,7 @@ export async function POST(
           { status: 400 }
         );
       }
+      whopPaymentId = verify.paymentId ?? null;
     } else {
       return NextResponse.json(
         { error: "Unsupported payment method for additional items" },
@@ -277,9 +282,12 @@ export async function POST(
           data: {
             amount: Number(freshPledge.amount) + pendingItems.amount,
             metadata: {
-              ...(typeof freshMeta === "object" && freshMeta !== null
-                ? { ...freshMeta, pendingAdditionalItems: undefined }
-                : {}),
+              ...withWhopPayment(
+                typeof freshMeta === "object" && freshMeta !== null
+                  ? { ...freshMeta, pendingAdditionalItems: undefined }
+                  : {},
+                { id: whopPaymentId, amountCents: Math.round(Number(pendingItems.amount) * 100), kind: "upcharge" }
+              ),
               completedAdditionalItems: [
                 ...(freshMeta?.completedAdditionalItems || []),
                 {

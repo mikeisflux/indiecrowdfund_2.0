@@ -3,9 +3,8 @@ import { formatError } from "@/lib/errors";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { logger } from "@/lib/logger";
-import { requestDcRefund } from "@/lib/payments/divinitycoin/refunds";
+import { refundPledgeMoney, supportsPledgeRefund } from "@/lib/payments/refund-pledge";
 import { getPayPalConfig, getPayPalAccessToken } from "@/lib/payments/paypal";
-import { getWhopClient } from "@/lib/payments/whop";
 import { notifyRefundRequestDecision } from "@/lib/notifications/pledge-notifications";
 import {
   isCampaignClosedForRefunds,
@@ -191,21 +190,35 @@ export async function PATCH(
 
     // Process the refund per processor
     try {
-      if (processor === "DIVINITYCOIN") {
-        const dcResult = await requestDcRefund({
-          pledgeId: pledge.id,
-          paymentId: pledge.divinityCoinPaymentId,
+      if (supportsPledgeRefund(processor)) {
+        // Every charge that paid for the order, on whichever processor took
+        // it: the checkout plus any add-on or balance payments (which are
+        // Whop payments once new payments are routed there, even on a
+        // Divinity Payments pledge).
+        const refund = await refundPledgeMoney({
+          pledge,
           amountCents: Math.round(Number(pledge.amount) * 100),
           reason: refundRequest.reason,
           requestedBy: "creator",
           purpose: "refund-request",
-          idempotencyKey: `refund-request:${requestId}`,
-          chargedCents: Math.round(Number(pledge.amount) * 100),
+          description: `Refund for approved refund request on pledge ${pledge.id}`,
+          ledgerMetadata: { refundRequestId: requestId, projectId: pledge.projectId, source: "refund_request" },
         });
-        if (!dcResult.success) {
+        if (!refund.success) {
+          // Nothing moved and the processor gave a clear no: release the
+          // request so the creator can try again. If money moved, or the
+          // outcome is unknown, it stays claimed and needs a person.
+          if (refund.refundedCents === 0 && !refund.uncertain) {
+            await db.refundRequest.update({ where: { id: requestId }, data: { status: "PENDING", processedAt: null } });
+          } else {
+            refundRequestLogger.error(
+              { pledgeId: pledge.id, requestId, refundedCents: refund.refundedCents, parts: refund.parts, err: refund.error },
+              "Refund request only partly refunded or outcome unknown; left approved for manual follow-up"
+            );
+          }
           return NextResponse.json(
-            { error: dcResult.error || "DivinityCoin refund failed.", uncertain: !!dcResult.uncertain },
-            { status: dcResult.uncertain || dcResult.blocked === "uncertain" || dcResult.blocked === "in_flight" ? 409 : 400 }
+            { error: refund.error || "Refund failed.", uncertain: !!refund.uncertain },
+            { status: refund.uncertain ? 409 : 400 }
           );
         }
       } else if (processor === "PAYPAL") {
@@ -259,15 +272,6 @@ export async function PATCH(
         } else {
           return NextResponse.json({ error: "No PayPal payment found to refund." }, { status: 400 });
         }
-      } else if (processor === "WHOP") {
-        if (!pledge.whopPaymentId) {
-          return NextResponse.json(
-            { error: "Whop payment ID not available. Please process the refund manually in your Whop dashboard." },
-            { status: 400 }
-          );
-        }
-        const whopClient = await getWhopClient();
-        await whopClient.payments.refund(pledge.whopPaymentId);
       }
     } catch (refundError) {
       refundRequestLogger.error({ err: String(refundError), pledgeId: pledge.id }, "Refund processing error");

@@ -5,6 +5,7 @@ import { logger } from "@/lib/logger";
 import { callDivinityCoinAPI } from "@/lib/payments/divinitycoin/client";
 import { lookupDcPayment } from "@/lib/payments/divinitycoin/saved-cards";
 import { verifyWhopUpchargePayment } from "@/lib/payments/whop/upcharge";
+import { withWhopPayment } from "@/lib/payments/whop/refunds";
 import { createNotification } from "@/lib/notifications/core";
 import { sendBalancePaidEmail } from "@/lib/email/email-templates-pledge";
 import { currentBalanceDue, round2 } from "@/lib/indiekit/balance-request";
@@ -70,11 +71,31 @@ export async function confirmBalancePayment(opts: {
     if (meta.balancePaymentCompletedAt && balanceDue <= 0) return { status: "already", amount: Number(meta.balanceAmountPaid ?? 0) };
     if (balanceDue <= 0) return { status: "already", amount: 0 };
 
-    const processor = pledge.project.paymentProcessor;
-    let paymentReference: string;
+    // `processor` ends up as the processor that actually TOOK this payment,
+    // which is not always the campaign's own: once new payments are routed
+    // to Whop, a Divinity Payments campaign's balances are paid on Whop. So
+    // a balance that was opened on Whop is checked on Whop first.
+    const projectProcessor: string = pledge.project.paymentProcessor;
+    let processor: string = projectProcessor;
+    let paymentReference = "";
     let verifiedAmount: number | undefined;
+    let whopPaymentId: string | null = null;
+    let settled = false;
 
-    if (processor === "DIVINITYCOIN") {
+    const whopCheckoutId = typeof meta.balanceWhopCheckoutId === "string" ? meta.balanceWhopCheckoutId : null;
+    if (whopCheckoutId && opts.source !== "dc-webhook") {
+      const verify = await verifyWhopUpchargePayment(whopCheckoutId);
+      if (verify.paid) {
+        processor = "WHOP";
+        whopPaymentId = verify.paymentId ?? null;
+        paymentReference = verify.paymentId || whopCheckoutId;
+        settled = true;
+      }
+    }
+
+    if (settled) {
+      // Verified on Whop above.
+    } else if (projectProcessor === "DIVINITYCOIN") {
       const stored = typeof meta.balanceDivinityCoinPaymentId === "string" ? meta.balanceDivinityCoinPaymentId : null;
       if (stored && opts.clientIntentId && stored !== opts.clientIntentId) {
         log.warn({ pledgeId: pledge.id, stored, client: opts.clientIntentId }, "balance confirm: client intent does not match stored");
@@ -99,12 +120,9 @@ export async function confirmBalancePayment(opts: {
       const a = (verify.data as { amount?: unknown }).amount;
       if (typeof a === "number") verifiedAmount = a;
       paymentReference = intentId;
-    } else if (processor === "WHOP") {
-      const checkoutId = typeof meta.balanceWhopCheckoutId === "string" ? meta.balanceWhopCheckoutId : null;
-      if (!checkoutId) return { status: "missing", error: "No payment reference to verify" };
-      const verify = await verifyWhopUpchargePayment(checkoutId);
-      if (!verify.paid) return { status: "unpaid" };
-      paymentReference = verify.paymentId || checkoutId;
+    } else if (projectProcessor === "WHOP") {
+      if (!whopCheckoutId) return { status: "missing", error: "No payment reference to verify" };
+      return { status: "unpaid" };
     } else {
       return { status: "unsupported", error: "This campaign's payment processor cannot take balance payments" };
     }
@@ -138,7 +156,11 @@ export async function confirmBalancePayment(opts: {
         data: {
           amount: { increment: due },
           metadata: {
-            ...freshMeta,
+            // A Whop payment is recorded on the pledge so a later refund
+            // can find it (see whop/refunds.ts).
+            ...(processor === "WHOP"
+              ? withWhopPayment(freshMeta, { id: whopPaymentId, amountCents: Math.round(due * 100), kind: "balance" })
+              : freshMeta),
             balancePaymentCompletedAt: new Date().toISOString(),
             balancePaymentIntentId: paymentReference,
             balancePaymentProcessor: processor,

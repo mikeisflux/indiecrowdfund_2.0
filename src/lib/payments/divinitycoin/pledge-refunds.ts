@@ -126,6 +126,10 @@ async function collectCharges(input: RefundDcPledgeInput): Promise<{ charges: Ch
 
   for (const row of rows) {
     const m = parseMeta(row.metadata);
+    // Balance and shipping payments share this ledger whichever processor
+    // took them. One paid through Whop is not a DivinityCoin charge and
+    // must never be sent to DC for a refund (whop/refunds.ts handles it).
+    if (m.processor === "WHOP") continue;
     const ids = intentIdsIn(m);
     const cents = Math.round(Math.abs(Number(row.amount)) * 100);
     if (row.type === "PAYMENT") {

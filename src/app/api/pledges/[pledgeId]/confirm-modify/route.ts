@@ -7,6 +7,7 @@ import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { callDivinityCoinAPI } from "@/lib/payments/divinitycoin";
 import { verifyWhopUpchargePayment } from "@/lib/payments/whop/upcharge";
+import { withWhopPayment } from "@/lib/payments/whop/refunds";
 import { notifyPledgeModified } from "@/lib/notifications/pledge-notifications";
 
 /**
@@ -77,6 +78,9 @@ export async function POST(
     //   DC:     Stripe-style PaymentIntent ID
     //   WHOP:   Whop checkout configuration ID
     const paymentMethod = pending.paymentMethod || "DIVINITYCOIN";
+    // Set when the money was taken on Whop; recorded on the pledge below so
+    // a later refund can find this payment (see whop/refunds.ts).
+    let whopPaymentId: string | null = null;
 
     if (!pending.paymentIntentId) {
       return NextResponse.json(
@@ -103,6 +107,7 @@ export async function POST(
           { status: 400 }
         );
       }
+      whopPaymentId = verify.paymentId ?? null;
     } else {
       return NextResponse.json(
         { error: "Unsupported payment method for pledge modification" },
@@ -241,9 +246,12 @@ export async function POST(
         // Update the pledge amount + breakdown and flip pendingModification
         // → completedModifications. That flip is what blocks subsequent lock
         // acquirers from re-processing.
-        const currentMetadata = (typeof freshMeta === "object" && freshMeta !== null)
-          ? { ...freshMeta as Record<string, unknown> }
-          : {};
+        const currentMetadata: Record<string, unknown> = withWhopPayment(
+          (typeof freshMeta === "object" && freshMeta !== null)
+            ? { ...freshMeta as Record<string, unknown> }
+            : {},
+          { id: whopPaymentId, amountCents: Math.round(Number(pending.amountDiff || 0) * 100), kind: "upcharge" }
+        );
         delete currentMetadata.pendingModification;
 
         // pending.newAmount is server-computed at modify time (never the
