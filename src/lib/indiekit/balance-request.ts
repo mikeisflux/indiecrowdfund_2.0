@@ -15,6 +15,12 @@ export function round2(n: number): number {
  * What a backer still owes on an order. The stored `metadata.balanceDue`
  * (written by order edits, balance adjustments and shipping requests) wins;
  * without it, the gap between what the order adds up to and what was paid.
+ *
+ * The order's total comes from the rewardAmount / addonsAmount snapshot
+ * columns. Pass `reward` and `addons` (the pledge's own rows) whenever they
+ * are loaded: each snapshot is then capped by the line items the order
+ * really has, so a snapshot left too high by an old modification can never
+ * turn into a balance for something the backer no longer has on the order.
  */
 export function currentBalanceDue(p: {
   amount: unknown;
@@ -22,11 +28,23 @@ export function currentBalanceDue(p: {
   addonsAmount: unknown;
   shippingAmount: unknown;
   metadata: unknown;
+  reward?: { amount?: unknown } | null;
+  addons?: { amount: unknown }[] | null;
 }): number {
   const meta = (p.metadata as Record<string, unknown>) || {};
   const stored = meta.balanceDue != null ? Number(meta.balanceDue) : null;
   if (stored !== null && Number.isFinite(stored)) return Math.max(0, round2(stored));
-  const expected = Number(p.rewardAmount) + Number(p.addonsAmount) + Number(p.shippingAmount);
+
+  let rewardPart = Number(p.rewardAmount);
+  if (p.reward && p.reward.amount != null && Number.isFinite(Number(p.reward.amount))) {
+    rewardPart = Math.min(rewardPart, Number(p.reward.amount));
+  }
+  let addonsPart = Number(p.addonsAmount);
+  if (Array.isArray(p.addons)) {
+    const rows = p.addons.reduce((sum, a) => sum + (Number(a.amount) || 0), 0);
+    addonsPart = Math.min(addonsPart, rows);
+  }
+  const expected = rewardPart + addonsPart + Number(p.shippingAmount);
   return Math.max(0, round2(expected - Number(p.amount)));
 }
 
@@ -53,7 +71,7 @@ export async function sendBalanceRequest(
     where: { id: pledgeId, projectId, deletedAt: null, status: "COMPLETED" },
     include: {
       user: { select: { email: true, name: true } },
-      reward: { select: { title: true } },
+      reward: { select: { title: true, amount: true } },
       addons: { include: { addon: { select: { title: true, amount: true } } } },
       project: { select: { title: true, slug: true, currency: true, creator: { select: { vanityUrl: true } } } },
     },

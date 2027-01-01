@@ -48,6 +48,8 @@ export default function BalancePaymentPage() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // The order turned out to be paid in full: say so plainly, not as an error.
+  const [nothingOwed, setNothingOwed] = useState<{ projectTitle: string } | null>(null);
   const [details, setDetails] = useState<BalanceDetails | null>(null);
   const [paymentStarted, setPaymentStarted] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -65,6 +67,7 @@ export default function BalancePaymentPage() {
       const res = await fetch(`/api/pay/balance?token=${token}`);
       if (!res.ok) {
         const data = await res.json();
+        if (data.nothingOwed) setNothingOwed({ projectTitle: typeof data.projectTitle === "string" ? data.projectTitle : "" });
         setError(data.error || "Failed to load payment details");
         return;
       }
@@ -235,6 +238,23 @@ export default function BalancePaymentPage() {
           <Loader2 className="h-8 w-8 animate-spin mx-auto text-teal-600 mb-4" />
           <p className="text-muted-foreground">Loading payment details...</p>
         </div>
+      </div>
+    );
+  }
+
+  if (nothingOwed) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
+        <Card className="max-w-md w-full">
+          <CardContent className="pt-6 text-center">
+            <CheckCircle2 className="h-12 w-12 text-green-500 mx-auto mb-4" />
+            <h2 className="text-xl font-bold mb-2">Nothing is owed</h2>
+            <p className="text-muted-foreground">
+              Your order{nothingOwed.projectTitle ? <> for <strong>{nothingOwed.projectTitle}</strong></> : null} is paid in
+              full. You can ignore the balance email, and no payment was taken.
+            </p>
+          </CardContent>
+        </Card>
       </div>
     );
   }

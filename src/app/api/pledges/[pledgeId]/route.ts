@@ -50,6 +50,7 @@ async function applyModificationChanges(
   });
 
   // Create new addon associations with quantities
+  let newAddonsAmount = 0;
   if (addonsWithQuantity.length > 0) {
     const addonRecords = await db.reward.findMany({
       where: { id: { in: addonIdList }, type: "ADDON" },
@@ -59,22 +60,37 @@ async function applyModificationChanges(
       addonRecords.map((a: { id: string; amount: number }) => [a.id, Number(a.amount)])
     );
 
-    await db.pledgeAddon.createMany({
-      data: addonsWithQuantity.map((addon) => ({
-        pledgeId,
-        addonId: addon.id,
-        quantity: addon.quantity,
-        amount: (addonPriceMap.get(addon.id) ?? 0) * addon.quantity,
-      })),
-    });
+    const addonRows = addonsWithQuantity.map((addon) => ({
+      pledgeId,
+      addonId: addon.id,
+      quantity: addon.quantity,
+      amount: (addonPriceMap.get(addon.id) ?? 0) * addon.quantity,
+    }));
+    newAddonsAmount = addonRows.reduce((sum, a) => sum + a.amount, 0);
+    await db.pledgeAddon.createMany({ data: addonRows });
   }
+
+  // Re-derive the amount breakdown to match the rows just written.
+  //
+  // This used to set `amount` alone. rewardAmount / addonsAmount are what
+  // the balance-due calculation adds up, so a backer who dropped a $20
+  // add-on and was refunded $20 kept an addonsAmount $20 too high, and
+  // months later was emailed a "$20 balance due" for an order that was
+  // paid in full. confirm-modify (the upgrade path) already did this; the
+  // refund and no-price-change paths come through here and did not.
+  const finalRewardId = rewardId === "no-reward" ? null : rewardId || null;
+  const finalReward = finalRewardId
+    ? await db.reward.findFirst({ where: { id: finalRewardId }, select: { amount: true } })
+    : null;
 
   // Update the pledge
   await db.pledge.update({
     where: { id: pledgeId },
     data: {
-      rewardId: rewardId === "no-reward" ? null : rewardId || null,
+      rewardId: finalRewardId,
       amount: newAmount,
+      rewardAmount: finalReward ? Number(finalReward.amount) : 0,
+      addonsAmount: newAddonsAmount,
     },
   });
 

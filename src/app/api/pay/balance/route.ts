@@ -6,6 +6,7 @@ const payBalanceLogger = logger.child({ module: "pay-balance" });
 import { db } from "@/lib/db";
 import { getDivinityCoinConfig } from "@/lib/payments/divinitycoin";
 import { createWhopUpcharge } from "@/lib/payments/whop/upcharge";
+import { currentBalanceDue } from "@/lib/indiekit/balance-request";
 
 // GET - Fetch balance payment details by token
 export async function GET(req: NextRequest) {
@@ -66,16 +67,23 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "This balance has already been paid" }, { status: 410 });
     }
 
-    // Calculate balance due - prefer stored value from creator's order edit
-    const storedBalanceDue = meta.balanceDueAmount != null ? Number(meta.balanceDueAmount) : null;
+    // What is owed right now, worked out the same way as everywhere else
+    // (creator-set balance first, otherwise the order's line items against
+    // what was paid). This used to trust metadata.balanceDueAmount, the
+    // figure snapshotted when the email went out, so a link kept asking for
+    // money after the order had been corrected.
     const pledgeTotal = Number(pledge.amount);
-    const expectedTotal = Number(pledge.rewardAmount) + Number(pledge.addonsAmount) + Number(pledge.shippingAmount);
-    const balanceDue = storedBalanceDue !== null
-      ? Math.max(0, Math.round(storedBalanceDue * 100) / 100)
-      : Math.max(0, Math.round((expectedTotal - pledgeTotal) * 100) / 100);
+    const balanceDue = currentBalanceDue(pledge);
 
     if (balanceDue <= 0) {
-      return NextResponse.json({ error: "No balance due" }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: "Nothing is owed on this order. It is paid in full, so you can ignore the balance email. No payment was taken.",
+          nothingOwed: true,
+          projectTitle: pledge.project.title,
+        },
+        { status: 400 }
+      );
     }
 
     // Why the balance exists, when the creator said (a shipping charge set
@@ -131,6 +139,9 @@ export async function POST(req: NextRequest) {
         },
       },
       include: {
+        // Loaded so the balance is capped by the order's real line items.
+        reward: { select: { amount: true } },
+        addons: { select: { amount: true } },
         project: {
           select: {
             id: true,
@@ -165,16 +176,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Balance already paid" }, { status: 410 });
     }
 
-    // Calculate balance due - prefer stored value from creator's order edit
-    const storedBalanceDue = meta.balanceDueAmount != null ? Number(meta.balanceDueAmount) : null;
-    const pledgeTotal = Number(pledge.amount);
-    const expectedTotal = Number(pledge.rewardAmount) + Number(pledge.addonsAmount) + Number(pledge.shippingAmount);
-    const balanceDue = storedBalanceDue !== null
-      ? Math.max(0, Math.round(storedBalanceDue * 100) / 100)
-      : Math.max(0, Math.round((expectedTotal - pledgeTotal) * 100) / 100);
+    // Same live calculation the GET shows; never charge a stale snapshot.
+    const balanceDue = currentBalanceDue(pledge);
 
     if (balanceDue <= 0) {
-      return NextResponse.json({ error: "No balance due" }, { status: 400 });
+      return NextResponse.json({ error: "Nothing is owed on this order. It is paid in full." }, { status: 400 });
     }
 
     if (pledge.project.paymentProcessor === "DIVINITYCOIN") {
