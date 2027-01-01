@@ -148,6 +148,7 @@ const tabContent: Record<string, TabContent> = {
       { step: 'Sign the Grant Agreement', detail: 'New campaigns sign at launch (the builder prompts you automatically). If your campaign was already running or has ended without one on file, a banner on your dashboard prompts you to review and sign — payouts cannot be created until it\'s signed.' },
       { step: 'Understand the flow', detail: 'Backer contributions go to the nonprofit\'s Grant Program. A small percentage covers the program\'s administrative and facilitation costs; the remainder is disbursed to your bank account as a grant for the project described in your campaign.' },
       { step: 'Keep your bank details current', detail: 'Grants are disbursed to the bank account on file (Dashboard → Settings → Payments). Make sure it\'s verified before your campaign ends so your disbursement isn\'t delayed.' },
+      { step: 'Expect two disbursements if your campaign was paid through two processors', detail: 'IndieCrowdfund can route card payments on Divinity Payments campaigns through Whop. If that was switched on while your campaign was taking money, part of your total was collected by Divinity Payments and part by Whop. Each part is disbursed separately, to the same bank account, with its own fee line: Divinity Payments at about 3% plus the 3% platform fee, Whop at 3.5% + $0.37 per transaction plus the 3% platform fee. Together they add up to your campaign total. You do not need to add a second bank account; the one on file is used for both.' },
       { step: 'Use funds for the stated project', detail: 'The agreement commits grant funds to the project described in your campaign. Keep simple records of project spending — the organization may reasonably request them.' },
     ],
     tips: [
@@ -328,6 +329,7 @@ const tabContent: Record<string, TabContent> = {
       'A high refund rate (>5%) is a signal that fulfillment communication is missing the mark — review your update cadence.',
     ],
     gotchas: [
+      'An order can be paid in more than one charge: the pledge on one processor and later add-ons or a balance on another (for example a Divinity Payments pledge with an add-on paid through Whop). A refund is sent back through whichever processor took each charge, automatically. You approve one refund; the backer may see two lines on their statement that add up to the amount.',
       'Refunds via Divinity Payments / PayPal / Whop go through their dispute infrastructure — read each processor\'s refund window before approving an old pledge.',
       'Refund requests are independent of chargebacks — if a backer files a chargeback with their bank, that flows through your Refund Requests too but with a "Chargeback" tag.',
     ],

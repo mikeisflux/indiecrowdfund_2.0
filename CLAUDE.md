@@ -97,6 +97,36 @@ the audit trail for past transactions.
 project's — so migrating a legacy campaign to another processor does not
 orphan its authorized pledges.
 
+### Payment routing — NEW money goes where the policy says, OLD money follows the pledge
+
+`PlatformSettings.routeNewPaymentsToWhop` (Admin → Settings → Payments,
+`/api/admin/payment-routing`) sends every new payment on a Divinity Payments
+campaign through Whop. It does not change `Project.paymentProcessor`, so one
+campaign can hold money on two processors. Two rules keep that safe:
+
+- **New money**: never branch on `project.paymentProcessor` to decide where a
+  charge goes. Ask `src/lib/payments/processor-policy.ts`:
+  `checkoutProcessorFor(project, raised)` for a pledge,
+  `upchargeProcessorFor(project.paymentProcessor)` for add-ons, upgrades,
+  balances and survey charges. The client reads `checkoutProcessor` from the
+  public project payload, not `paymentProcessor`.
+- **Money already taken**: refunds, disputes and payouts follow
+  `pledge.paymentProcessor` plus the later Whop payments recorded in
+  `Pledge.metadata.whopPayments` (`withWhopPayment`). Refund through
+  `refundPledgeMoney` (`src/lib/payments/refund-pledge.ts`); do not call a
+  processor's refund API directly from a route, or an order paid in two parts
+  is refunded from the wrong place.
+- Payout pages count receipts per processor through
+  `src/lib/payouts/processor-split.ts`. A payout page that sums every COMPLETED
+  pledge on a project pays creators money that processor does not hold.
+- `WHOP_SUPPORTS_SAVED_CARD` is false: an All-or-Nothing campaign below its
+  goal still saves cards on Divinity Payments. Flip it only when the Whop
+  saved-card flow (setup checkout, off-session charge in
+  `process-funded-campaigns`) exists.
+- The Whop webhook must not treat a `metadata.type === "upcharge"` payment as
+  the pledge's checkout payment, and must not mark a pledge REFUNDED for a
+  partial refund or a refund of an add-on payment.
+
 ### Card data never touches our servers — NO PAN, NO CVC, EVER
 - Creator chargeback protection cards are saved through the DivinityCoin vault: the browser confirms a SetupIntent with Stripe Elements against DC's publishable key (`src/components/project/builder/payment-sections/chargeback-card-section.tsx`), and we store only the `pm_` token on `CreatorChargebackCard.divinityCoinPaymentMethodId`
 - **Never** add a form field, API body, log line, or column that carries a full card number or a CVC/CVV. Storing a security code after authorization is prohibited by PCI DSS 3.3.1 in any form, encrypted or not, and would cost the platform its merchant account. `cvcEncrypted` exists only as a legacy column and is always null.

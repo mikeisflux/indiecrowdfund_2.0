@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect, useState } from "react";
+
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Separator } from "@/components/ui/separator";
@@ -31,6 +33,24 @@ export function PaymentProcessorSection({
   whopTotalFees,
   whopNetAmount,
 }: PaymentProcessorSectionProps) {
+  // While the platform routes new payments to Whop, a Divinity Payments
+  // campaign is charged through Whop at Whop's rate. Show that, not the
+  // Divinity Payments figures.
+  const [whopRouting, setWhopRouting] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/payments/routing")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.whopRouting) setWhopRouting(true);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const routedToWhop = whopRouting && payment.paymentProcessor === "DIVINITYCOIN";
+
   return (
     <div className="space-y-4">
       <div>
@@ -57,6 +77,20 @@ export function PaymentProcessorSection({
           <AlertDescription>
             Projects with adult or controversial content must use Divinity Payments or Whop.
             PayPal does not process payments for this type of content.
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {routedToWhop && (
+        <Alert className="bg-amber-50/50 dark:bg-amber-900/20 border-amber-500/30">
+          <AlertTriangle className="h-4 w-4 text-amber-600" />
+          <AlertTitle>Card payments are currently processed by Whop</AlertTitle>
+          <AlertDescription>
+            For now, pledges on Divinity Payments campaigns are charged through Whop. Whop&apos;s processing fee
+            applies to them: 3.5% + $0.37 per transaction, plus the 3% grant administration fee. Nothing changes
+            for you or your backers apart from the fee, and your payout bank details stay the same.
+            {campaignType === "ALL_OR_NOTHING" &&
+              " All-or-Nothing pledges made before your goal is reached still save the backer's card through Divinity Payments and are charged there once you fund."}
           </AlertDescription>
         </Alert>
       )}
@@ -183,7 +217,33 @@ export function PaymentProcessorSection({
             </AlertDescription>
           </Alert>
 
-          <div className="rounded-lg bg-muted/50 p-4 border">
+          {routedToWhop && (
+            <div className="rounded-lg bg-muted/50 p-4 border">
+              <h4 className="font-medium mb-3">
+                Current Fee Breakdown for {formatCurrency(goalAmount)} Goal (processed by Whop)
+              </h4>
+              <div className="space-y-2 text-sm">
+                <div className="flex justify-between">
+                  <span>Whop processing fee (3.5% + $0.37/txn)</span>
+                  <span className="font-medium">{formatCurrency(whopFee)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Grant administration fee (3%)</span>
+                  <span className="font-medium">{formatCurrency(platformFee)}</span>
+                </div>
+                <Separator className="my-2" />
+                <div className="flex justify-between font-semibold">
+                  <span>Total fees</span>
+                  <span className="text-amber-600">{formatCurrency(whopTotalFees)}</span>
+                </div>
+                <div className="flex justify-between font-semibold text-lg">
+                  <span>You receive</span>
+                  <span className="text-green-600">{formatCurrency(whopNetAmount)}</span>
+                </div>
+              </div>
+            </div>
+          )}
+          <div className={`rounded-lg bg-muted/50 p-4 border ${routedToWhop ? "hidden" : ""}`}>
             <h4 className="font-medium mb-3">
               Divinity Payments Fee Breakdown for {formatCurrency(goalAmount)} Goal
             </h4>
