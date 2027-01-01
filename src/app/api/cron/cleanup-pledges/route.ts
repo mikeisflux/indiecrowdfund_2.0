@@ -4,6 +4,8 @@ import { logger } from "@/lib/logger";
 
 const cronCleanupPledgesLogger = logger.child({ module: "cron-cleanup-pledges" });
 import { db } from "@/lib/db";
+import { clearAbandonedCarts } from "@/lib/pledges/abandoned-carts";
+import { alertAdmins } from "@/lib/admin-alerts";
 
 export const dynamic = "force-dynamic";
 
@@ -51,6 +53,44 @@ export async function POST(req: NextRequest) {
     }
 
     cronCleanupPledgesLogger.info(`[Cron] Running stale pledge cleanup (hoursOld: ${hoursOld}, dryRun: ${dryRun})`);
+
+    // Carts that opened a checkout with a processor (a Divinity Payments
+    // hosted session, a Whop checkout) are not covered by the plain delete
+    // below: they may have been paid with the callback lost. Those are
+    // cleared only after the processor itself confirms nothing was paid.
+    // See src/lib/pledges/abandoned-carts.ts.
+    let checkedWithProcessor: Record<string, number | string>;
+    try {
+      const sweep = await clearAbandonedCarts({
+        dryRun,
+        minAgeMinutes: hoursOld * 60,
+        source: "cron-cleanup-pledges",
+      });
+      checkedWithProcessor = {
+        deleted: sweep.deleted,
+        retired: sweep.retired,
+        keptPaid: sweep.keptPaid,
+        keptUnverified: sweep.keptUnverified,
+        remaining: sweep.remaining,
+      };
+      if (sweep.needsAttention.length > 0) {
+        await alertAdmins({
+          title: `${sweep.needsAttention.length} unfinished checkout${sweep.needsAttention.length === 1 ? "" : "s"} look paid`,
+          message:
+            "These carts were never recorded as pledges, but the processor holds a payment or a saved card for them. They were left alone:\n" +
+            sweep.needsAttention
+              .slice(0, 20)
+              .map((a) => `${a.pledgeId} · $${a.amount.toFixed(2)} · ${a.processor}: ${a.reason}`)
+              .join("\n"),
+          actionUrl: "/admin/settings",
+          throttleKey: "abandoned-carts-look-paid",
+          throttleMinutes: 24 * 60,
+        }).catch(() => {});
+      }
+    } catch (err) {
+      cronCleanupPledgesLogger.error({ err: formatError(err) }, "[Cron] Processor-checked cart sweep failed");
+      checkedWithProcessor = { error: "sweep failed" };
+    }
 
     // Calculate the cutoff time
     const cutoffTime = new Date(Date.now() - hoursOld * 60 * 60 * 1000);
@@ -160,6 +200,7 @@ export async function POST(req: NextRequest) {
         // reasonably lead someone to approve a dry run they would not have
         // approved had it said the rows were going away for good.
         message: `Would permanently DELETE ${stalePledges.length} stale pledges (and their add-on rows)`,
+        checkedWithProcessor,
       });
     }
 
@@ -169,6 +210,7 @@ export async function POST(req: NextRequest) {
         success: true,
         count: 0,
         message: "No stale pledges to cleanup",
+        checkedWithProcessor,
       });
     }
 
@@ -204,6 +246,7 @@ export async function POST(req: NextRequest) {
       count: deleted.count,
       message: `Deleted ${deleted.count} stale pledges`,
       totalAmountCleared: stalePledges.reduce((sum, p) => sum + Number(p.amount), 0),
+      checkedWithProcessor,
     });
   } catch (error) {
     cronCleanupPledgesLogger.error({ err: formatError(error) }, "[Cron] Error in pledge cleanup:");

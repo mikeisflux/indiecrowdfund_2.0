@@ -8,6 +8,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { AlertTriangle, CheckCircle, Loader2, PlugZap } from "lucide-react";
 import { toast } from "sonner";
 import { apiFetch } from "@/lib/fetch-utils";
+import { AbandonedCartsPanel } from "./abandoned-carts-panel";
 
 interface RoutingState {
   on: boolean;
@@ -29,6 +30,8 @@ export function PaymentRoutingCard() {
   const [busy, setBusy] = useState<"test" | "enable" | "disable" | null>(null);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [confirming, setConfirming] = useState(false);
+  // Bumped after a switch: clears the carts left on the old processor.
+  const [cartSweep, setCartSweep] = useState(0);
 
   const load = useCallback(async () => {
     try {
@@ -77,6 +80,7 @@ export function PaymentRoutingCard() {
       );
       setConfirming(false);
       setTestResult(null);
+      setCartSweep((n) => n + 1);
       await load();
     } catch {
       toast.error("Could not reach the server");
@@ -134,6 +138,7 @@ export function PaymentRoutingCard() {
         <ul className="text-sm text-muted-foreground list-disc pl-5 space-y-1">
           <li>Money already collected through Divinity Payments is not moved. Those pledges keep their own refunds, disputes and payouts.</li>
           <li>Campaigns keep their setting. Turning this off sends them back to Divinity Payments at once.</li>
+          <li>Switching either way clears the abandoned carts left on the processor you are leaving (see below).</li>
           {!state.whopSavesCards && (
             <li>
               An All-or-Nothing campaign that has not reached its goal still saves cards through Divinity Payments,
@@ -208,6 +213,8 @@ export function PaymentRoutingCard() {
             <p className="text-xs text-muted-foreground">Whop is tested first. If the test fails, nothing changes.</p>
           </div>
         )}
+
+        <AbandonedCartsPanel autoRunSignal={cartSweep} />
       </CardContent>
     </Card>
   );

@@ -162,6 +162,26 @@ the update-card dialog.
   `src/lib/payments/descriptor-ack.ts`. `WHOP_STATEMENT_DESCRIPTOR` there must
   match the descriptor saved in the Whop dashboard.
 
+### Abandoned carts — never clear one that was paid
+
+An abandoned cart is a PENDING pledge that was never counted
+(`confirmationEmailSent: false`) and has no card on file. The same row is also
+what a **paid** pledge looks like when the browser callback and the webhook
+were both lost, so "clear the abandoned carts" is the most dangerous cleanup
+on the platform. One rule set, in `src/lib/pledges/abandoned-carts.ts`:
+
+- A cart that never opened a checkout with a processor is deleted.
+- A cart that did (a Divinity Payments session or intent, a Whop checkout) is
+  cleared only after that processor answers that nothing was paid and no card
+  was saved. It is marked FAILED, not deleted: both payment webhooks complete
+  a FAILED pledge, so a late payment still finds its row.
+- Paid or unanswerable means leave it alone and report it.
+
+It runs from Admin → Settings → Payments ("Clear abandoned carts"), by itself
+right after the payment routing switch changes, and daily from
+`/api/cron/cleanup-pledges`. Do not add another cart cleanup that deletes on
+age alone, and do not hard-delete a pledge that holds a processor reference.
+
 ### Card data never touches our servers — NO PAN, NO CVC, EVER
 - Creator chargeback protection cards are saved through the DivinityCoin vault: the browser confirms a SetupIntent with Stripe Elements against DC's publishable key (`src/components/project/builder/payment-sections/chargeback-card-section.tsx`), and we store only the `pm_` token on `CreatorChargebackCard.divinityCoinPaymentMethodId`
 - **Never** add a form field, API body, log line, or column that carries a full card number or a CVC/CVV. Storing a security code after authorization is prohibited by PCI DSS 3.3.1 in any form, encrypted or not, and would cost the platform its merchant account. `cvcEncrypted` exists only as a legacy column and is always null.

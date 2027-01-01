@@ -330,6 +330,7 @@ const tabContent: Record<string, TabContent> = {
     ],
     gotchas: [
       'An order can be paid in more than one charge: the pledge on one processor and later add-ons or a balance on another (for example a Divinity Payments pledge with an add-on paid through Whop). A refund is sent back through whichever processor took each charge, automatically. You approve one refund; the backer may see two lines on their statement that add up to the amount.',
+      'On an All-or-Nothing campaign that has not funded, a backer whose card is saved has not been charged yet. Their card is charged when the campaign reaches its goal. A refund is only possible once a charge exists; before that, cancel the pledge instead and nothing is ever taken.',
       'Refunds via Divinity Payments / PayPal / Whop go through their dispute infrastructure — read each processor\'s refund window before approving an old pledge.',
       'Refund requests are independent of chargebacks — if a backer files a chargeback with their bank, that flows through your Refund Requests too but with a "Chargeback" tag.',
     ],
