@@ -1,7 +1,7 @@
 import { db } from "@/lib/db";
 import { logger } from "@/lib/logger";
 import { lookupDcPledgePayment, getDcSetupIntent } from "@/lib/payments/divinitycoin/saved-cards";
-import { getWhopClient, getWhopConfig } from "@/lib/payments/whop/config";
+import { loadWhopCartPayments, findCartPayment, type WhopCartPayments } from "@/lib/payments/whop/paid-carts";
 import { findWhopSetupIntent } from "@/lib/payments/whop/saved-cards";
 
 const log = logger.child({ module: "abandoned-carts" });
@@ -154,60 +154,14 @@ async function dcEvidence(cart: Cart, hasLocalPayment: boolean): Promise<CartEvi
   return { kind: "unpaid" };
 }
 
-interface WhopPaymentRow {
-  id?: string;
-  status?: string | null;
-  substatus?: string | null;
-  checkout_configuration_id?: string | null;
-  checkout_configuration?: { id?: string | null } | null;
-  metadata?: Record<string, unknown> | null;
-}
-
-/** Whop payments that were paid or are still in flight, by checkout and by pledge. */
-interface WhopPaymentIndex {
-  checkouts: Set<string>;
-  pledges: Set<string>;
-}
-
-/**
- * One pass over the company's Whop payments since `since`. Returns null when
- * Whop cannot be read, or the window holds more payments than we are
- * willing to page through: then no Whop cart can be cleared this run.
- */
-async function loadWhopPayments(since: Date): Promise<WhopPaymentIndex | null> {
-  try {
-    const config = await getWhopConfig();
-    const client = await getWhopClient();
-    const index: WhopPaymentIndex = { checkouts: new Set(), pledges: new Set() };
-    let seen = 0;
-    for await (const row of client.payments.list({
-      company_id: config.companyId,
-      created_after: since.toISOString(),
-      first: 100,
-    })) {
-      if (++seen > 5000) return null;
-      const payment = row as unknown as WhopPaymentRow;
-      const paid = payment.status === "paid" || payment.substatus === "succeeded";
-      const inFlight = payment.status === "pending" || payment.status === "unresolved";
-      if (!paid && !inFlight) continue;
-      const checkoutId = payment.checkout_configuration_id || payment.checkout_configuration?.id;
-      if (checkoutId) index.checkouts.add(checkoutId);
-      const pledgeId = payment.metadata?.pledgeId;
-      // An upcharge belongs to a pledge that is already complete, not to a cart.
-      if (typeof pledgeId === "string" && payment.metadata?.type !== "upcharge") index.pledges.add(pledgeId);
-    }
-    return index;
-  } catch (err) {
-    log.error({ err: String(err) }, "Could not read Whop payments; no Whop cart will be cleared this run");
-    return null;
-  }
-}
-
-async function whopEvidence(cart: Cart, index: WhopPaymentIndex | null): Promise<CartEvidence> {
+async function whopEvidence(cart: Cart, index: WhopCartPayments | null): Promise<CartEvidence> {
   if (cart.whopPaymentId) return { kind: "paid", detail: "a Whop payment is recorded for it" };
   if (!cart.whopCheckoutId) return { kind: "none" };
   if (!index) return { kind: "unknown", detail: "Whop could not be reached" };
-  if (index.checkouts.has(cart.whopCheckoutId) || index.pledges.has(cart.id)) {
+  // Paid, or still being taken. A payment that was fully refunded is not
+  // money held for this cart any more.
+  const hit = findCartPayment(index, cart);
+  if (hit && hit.state !== "refunded") {
     return { kind: "paid", detail: "Whop shows a payment for this checkout" };
   }
   if (!cart.chargedImmediately) {
@@ -313,7 +267,7 @@ export async function clearAbandonedCarts(opts: {
   const whopCarts = carts.filter((c) => c.paymentProcessor === "WHOP" && c.whopCheckoutId && !c.whopPaymentId);
   const whopIndex =
     whopCarts.length > 0
-      ? await loadWhopPayments(new Date(Math.min(...whopCarts.map((c) => c.createdAt.getTime())) - 60 * 60 * 1000))
+      ? await loadWhopCartPayments(new Date(Math.min(...whopCarts.map((c) => c.createdAt.getTime())) - 60 * 60 * 1000))
       : null;
 
   let verified = 0;

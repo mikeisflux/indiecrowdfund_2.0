@@ -502,6 +502,13 @@ export function usePledge() {
     try {
       const result = await createPledgeAPI(project.id, selectedReward?.id || null, selectedAddons, total, totalShipping, shippingCountry);
       setCurrentPledgeId(result.pledgeId);
+      if (result.alreadyPaid) {
+        // They paid on an earlier visit and the server has just recorded
+        // it. Show the pledge, never a second card form.
+        setIsProcessing(false);
+        setStep("success");
+        return;
+      }
       if (result.paypalOrderId) {
         // PayPal flow: no clientSecret, use paypalOrderId directly.
         // PayPal Connect additionally carries the seller's merchant id.

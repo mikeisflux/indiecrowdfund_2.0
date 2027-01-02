@@ -162,6 +162,30 @@ the update-card dialog.
   `src/lib/payments/descriptor-ack.ts`. `WHOP_STATEMENT_DESCRIPTOR` there must
   match the descriptor saved in the Whop dashboard.
 
+### A paid Whop checkout is recorded by the server, not by the browser
+
+A backer paid three times because his first two payments went through at
+Whop and the site never heard: the browser callback was lost and the Whop
+webhook was not delivering. He saw no confirmation, so he paid again.
+`src/lib/payments/whop/paid-carts.ts` is the fix, and these rules keep it:
+
+- The server asks Whop itself. `settleWhopCarts` runs before another
+  checkout is opened for the same backer and campaign (`createWhopPayment`
+  throws `WhopAlreadyPaidError`, the pledge page shows the pledge), and
+  every five minutes for every unfinished Whop cart
+  (`/api/cron/process-funded-campaigns`). Do not remove either, and do not
+  make recording a pledge depend on the browser or the webhook alone.
+- One place records a paid Whop checkout: `completePaidWhopPledge`. It is
+  idempotent. One pledge per backer per campaign: a paid cart whose backer
+  already has a pledge is a **second charge**. It is never counted; admins
+  are alerted to refund it in Whop, and the cart is closed once Whop shows
+  the refund.
+- After Whop finishes a checkout, the card form is never shown again for
+  it. `WhopPaymentForm` keeps confirming, and if it cannot, shows "Do not
+  pay again" with a "Check again" button. Never show a backer who has just
+  paid a message that reads as a failed payment.
+- A fully refunded Whop payment is not a paid cart (`classifyWhopPayment`).
+
 ### Abandoned carts — never clear one that was paid
 
 An abandoned cart is a PENDING pledge that was never counted

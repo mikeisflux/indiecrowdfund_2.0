@@ -20,7 +20,7 @@ import {
   isRewardLocked,
   unlockThreshold,
 } from "@/lib/rewards/unlock";
-import { createWhopPayment } from "@/lib/payments/whop";
+import { createWhopPayment, WhopAlreadyPaidError } from "@/lib/payments/whop";
 import { checkoutProcessorFor } from "@/lib/payments/processor-policy";
 import { isEmailVerificationRequired } from "@/lib/email";
 import { cookies } from "next/headers";
@@ -952,6 +952,12 @@ export async function POST(req: NextRequest) {
             chargedImmediately: !whopSaveCard,
           });
         } catch (whopError) {
+          if (whopError instanceof WhopAlreadyPaidError) {
+            // They paid on an earlier visit and the site had not heard.
+            // It is recorded now: show the pledge, not another card form.
+            pledgeLogger.warn({ correlationId, pledgeId: whopError.pledgeId }, "Backer had already paid; recorded the earlier Whop checkout");
+            return NextResponse.json({ paymentMethod: "WHOP", alreadyPaid: true, pledgeId: whopError.pledgeId });
+          }
           pledgeLogger.error({ correlationId, err: whopError instanceof Error ? whopError.message : String(whopError) }, "Whop payment creation error");
           return NextResponse.json(
             { error: whopError instanceof Error ? whopError.message : "Failed to initialize Whop payment" },

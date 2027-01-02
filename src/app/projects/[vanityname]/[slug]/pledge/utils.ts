@@ -184,6 +184,8 @@ export async function createPledgeForPayment(
   // page; DC sends the browser back to returnUrl). Mobile WebKit and
   // in-app browsers get "redirect" — see @/lib/payments/divinitycoin/checkout-surface.
   checkoutSurface?: "embed" | "redirect";
+  // The backer had already paid for this campaign on an earlier visit.
+  alreadyPaid?: boolean;
 }> {
   const addonsWithQuantity = Object.entries(selectedAddons).map(([id, quantity]) => ({
     id,

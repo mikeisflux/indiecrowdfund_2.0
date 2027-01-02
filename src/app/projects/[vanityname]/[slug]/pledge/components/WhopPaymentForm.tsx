@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSession } from "@/components/providers/auth-provider";
+import Link from "next/link";
 import { useTheme } from "next-themes";
 import { Loader2, AlertCircle } from "lucide-react";
 import { loadWhop } from "@whop/elements";
@@ -71,6 +72,10 @@ interface WhopPaymentFormProps {
 
 type Completion = CheckoutPaymentCompletion | CheckoutWaitlistCompletion | CheckoutSetupCompletion;
 
+// How long the form keeps asking our server to confirm a finished checkout.
+const CONFIRM_ATTEMPTS = 10;
+const CONFIRM_RETRY_MS = 3000;
+
 function reportCheckoutProblem(message: string, metadata: Record<string, unknown>) {
   // Sentinel is how we hear that Whop is refusing checkouts. Best effort.
   fetch("/api/error-report", {
@@ -116,36 +121,76 @@ export function WhopPaymentForm({
   }, [onSuccess, onError, setIsProcessing, confirmPath, saveCard]);
   const confirming = useRef(false);
 
-  const handleComplete = useCallback((payload: Completion) => {
-    if (confirming.current) return;
-    confirming.current = true;
-    const h = latest.current;
-    h.setIsProcessing(true);
-    apiFetch(h.confirmPath, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      // When saving a card Whop hands back the setup id. The server checks
-      // it belongs to the checkout it opened before using it.
-      body: JSON.stringify(payload.result === "setup" ? { setupIntentId: payload.setupIntentId } : {}),
-    })
-      .then((res) => {
-        if (res.ok) {
-          h.onSuccess();
-          return;
+  // Set once Whop has finished a checkout that our server has not confirmed
+  // yet. From then on the card form is never shown again for this checkout:
+  // the backer has paid (or saved a card) and must not be asked twice.
+  const [unconfirmed, setUnconfirmed] = useState<string | null>(null);
+  const finishedBody = useRef<string | null>(null);
+
+  const confirmFinished = useCallback(
+    (result: string) => {
+      if (confirming.current || finishedBody.current === null) return;
+      confirming.current = true;
+      const body = finishedBody.current;
+      const h = latest.current;
+      h.setIsProcessing(true);
+
+      (async () => {
+        // Whop has taken the payment (or saved the card) by the time this
+        // runs. Our server reads that from Whop, which can lag by a few
+        // seconds, so keep asking. Telling a backer who has just paid that
+        // the payment failed makes them pay again.
+        let lastStatus = 0;
+        let lastError = "";
+        for (let attempt = 0; attempt < CONFIRM_ATTEMPTS; attempt++) {
+          try {
+            const res = await apiFetch(h.confirmPath, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body,
+            });
+            if (res.ok) {
+              setUnconfirmed(null);
+              h.onSuccess();
+              return;
+            }
+            lastStatus = res.status;
+            lastError = ((await res.json().catch(() => ({}))) as { error?: string }).error || "";
+            // Only "not reported yet" and server trouble change by asking again.
+            if (res.status !== 409 && res.status !== 202 && res.status < 500) break;
+          } catch {
+            lastStatus = 0;
+            lastError = "network error";
+          }
+          await new Promise((resolve) => setTimeout(resolve, CONFIRM_RETRY_MS));
         }
-        return res
-          .json()
-          .catch(() => ({}))
-          .then((d: { error?: string }) =>
-            h.onError(d.error || (h.saveCard ? "We could not confirm your card" : "Payment confirmation failed"))
-          );
-      })
-      .catch(() => h.onError(h.saveCard ? "Failed to confirm your card" : "Failed to confirm payment"))
-      .finally(() => {
+        reportCheckoutProblem(`finished at Whop but not confirmed by our server (${lastStatus || "no response"}: ${lastError})`, {
+          checkoutId: sessionId,
+          pledgeId,
+          result,
+        });
+        const message = h.saveCard
+          ? "Your card was submitted, but we could not confirm it yet. Do not enter it again. Your pledge will appear in your backer dashboard within a few minutes. If it does not, contact support."
+          : "Your payment was submitted, but we could not confirm it yet. Do not pay again. Your pledge will appear in your backer dashboard within a few minutes. If it does not, contact support and you will not be charged twice.";
+        setUnconfirmed(message);
+        h.onError(message);
+      })().finally(() => {
         confirming.current = false;
         h.setIsProcessing(false);
       });
-  }, []);
+    },
+    [sessionId, pledgeId]
+  );
+
+  const handleComplete = useCallback(
+    (payload: Completion) => {
+      // When saving a card Whop hands back the setup id. The server checks
+      // it belongs to the checkout it opened before using it.
+      finishedBody.current = JSON.stringify(payload.result === "setup" ? { setupIntentId: payload.setupIntentId } : {});
+      confirmFinished(payload.result);
+    },
+    [confirmFinished]
+  );
 
   const handleElementError = useCallback(
     (e: { message: string; code?: string }) => {
@@ -197,6 +242,25 @@ export function WhopPaymentForm({
     return (
       <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
         Please agree to the terms and conditions above to continue.
+      </div>
+    );
+  }
+
+  if (unconfirmed && !isProcessing) {
+    return (
+      <div className="rounded-lg border border-amber-300 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/30 p-4 space-y-3">
+        <div className="flex items-start gap-2 text-sm text-amber-900 dark:text-amber-200">
+          <AlertCircle className="h-4 w-4 flex-shrink-0 mt-0.5" />
+          <span>{unconfirmed}</span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" onClick={() => confirmFinished("recheck")}>
+            Check again
+          </Button>
+          <Button variant="outline" size="sm" asChild>
+            <Link href="/dashboard/backer">Open my pledges</Link>
+          </Button>
+        </div>
       </div>
     );
   }

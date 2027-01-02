@@ -2,12 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { formatError } from "@/lib/errors";
 import { auth } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { claimRewardSlot, claimAddonSlots, assignBackerNumber } from "@/lib/payments/rewards";
-import { verifyWhopUpchargePayment } from "@/lib/payments/whop";
+import { lookupWhopCartPayment, completePaidWhopPledge } from "@/lib/payments/whop/paid-carts";
 import { resolveWhopSavedCard } from "@/lib/payments/whop/saved-cards";
 import { commitWhopPledge } from "@/lib/payments/whop/commit-pledge";
-import { notifyPledgeReceived, notifyProjectFunded } from "@/lib/notifications";
-import { sendPledgeConfirmationEmail, isEmailTypeEnabled } from "@/lib/email";
 import { logger } from "@/lib/logger";
 
 const whopConfirmLogger = logger.child({ module: "whop-confirm" });
@@ -19,42 +16,21 @@ export async function POST(
   { params }: { params: Promise<{ pledgeId: string }> }
 ) {
   try {
+    const { pledgeId } = await params;
     const session = await auth();
     if (!session?.user?.id) {
+      // A backer returning from their bank in a browser that is not signed
+      // in. The payment is still recorded by the sweep.
+      whopConfirmLogger.warn({ pledgeId }, "Whop confirm: caller is not signed in");
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const { pledgeId } = await params;
     if (!pledgeId) {
       return NextResponse.json({ error: "Pledge ID required" }, { status: 400 });
     }
 
     const pledge = await db.pledge.findFirst({
       where: { id: pledgeId, deletedAt: null },
-      include: {
-        project: {
-          select: {
-            id: true,
-            title: true,
-            slug: true,
-            imageUrl: true,
-            currency: true,
-            goalAmount: true,
-            currentAmount: true,
-            creatorId: true,
-            creator: { select: { vanityUrl: true } },
-          },
-        },
-        user: { select: { id: true, email: true, name: true } },
-        reward: { select: { id: true, title: true, amount: true } },
-        addons: {
-          select: {
-            addonId: true,
-            quantity: true,
-            addon: { select: { title: true, amount: true } },
-          },
-        },
-      },
     });
 
     if (!pledge) {
@@ -69,7 +45,10 @@ export async function POST(
       return NextResponse.json({ success: true, alreadyCompleted: true });
     }
 
-    if (pledge.status !== "PENDING") {
+    // A cart the cleanup closed (FAILED, never counted) can still have
+    // been paid afterwards; anything else is not ours to confirm.
+    const closedCart = pledge.status === "FAILED" && pledge.chargedImmediately && !pledge.confirmationEmailSent;
+    if (pledge.status !== "PENDING" && !closedCart) {
       return NextResponse.json({ error: "Pledge is not in a confirmable state" }, { status: 400 });
     }
 
@@ -133,135 +112,44 @@ export async function POST(
       return NextResponse.json({ success: true, savedCard: true, alreadyCommitted: commit.alreadyCommitted });
     }
 
-    const verification = await verifyWhopUpchargePayment(pledge.whopCheckoutId);
-    if (!verification.paid) {
-      // Unpaid — or Whop was unreachable, which must fail closed the same
-      // way. A real payment still lands via the signature-verified webhook,
-      // so refusing here never loses money, only fabrication.
+    // Whop can take a few seconds to show a payment it has just taken.
+    // Ask a few times before answering "not yet": a backer told their
+    // payment is unconfirmed is a backer who pays again.
+    let found = await lookupWhopCartPayment(pledge);
+    for (let attempt = 0; attempt < 3 && found.state !== "paid" && found.state !== "refunded"; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      found = await lookupWhopCartPayment(pledge);
+    }
+    if (found.state !== "paid") {
+      // Unpaid, or Whop was unreachable, which must fail closed the same
+      // way. A real payment is still recorded by the five-minute sweep
+      // (settleWhopCarts), so refusing here never loses money, only
+      // fabrication.
+      whopConfirmLogger.warn(
+        { pledgeId, checkoutId: pledge.whopCheckoutId, whop: found.state },
+        "Whop confirm: no paid payment found for this checkout yet"
+      );
       return NextResponse.json(
         {
           error:
-            "Payment not confirmed by Whop yet. If you completed payment, it will be recorded automatically within a few minutes.",
+            "We have not received confirmation of your payment from Whop yet. Do not pay again. If your payment went through, your pledge will appear in your backer dashboard within a few minutes.",
+          pending: true,
         },
         { status: 409 }
       );
     }
 
-    // Atomically mark as completed (webhook may also do this — idempotent)
-    const result = await db.pledge.updateMany({
-      where: { id: pledgeId, confirmationEmailSent: false },
-      data: {
-        status: "COMPLETED",
-        confirmationEmailSent: true,
-        // Record the verified payment id so refunds work even if the
-        // payment.succeeded webhook never lands.
-        ...(verification.paymentId && !pledge.whopPaymentId
-          ? { whopPaymentId: verification.paymentId }
-          : {}),
-      },
-    });
-
-    if (result.count === 0) {
-      // Already processed (webhook beat us to it) — still return success
-      return NextResponse.json({ success: true });
+    const done = await completePaidWhopPledge({ pledgeId: pledge.id, paymentId: found.paymentId, source: "whop-confirm" });
+    if (!done.ok) {
+      whopConfirmLogger.error({ pledgeId, err: done.error }, "Whop confirm: could not record the paid pledge");
+      return NextResponse.json({ error: "Failed to confirm payment" }, { status: 500 });
     }
-
-    const updatedProject = await db.project.update({
-      where: { id: pledge.projectId },
-      data: {
-        currentAmount: { increment: Number(pledge.amount) },
-        backerCount: { increment: 1 },
-      },
-    });
-
-    if (pledge.rewardId) {
-      await claimRewardSlot(pledge.rewardId).catch(err =>
-        whopConfirmLogger.error({ err: String(err) }, "claimRewardSlot failed")
-      );
+    if (done.duplicateOf) {
+      // They already have a pledge on this campaign; this was a second
+      // charge. It is flagged for a refund, not counted twice.
+      return NextResponse.json({ success: true, duplicatePayment: true });
     }
-
-    if (pledge.addons?.length) {
-      await claimAddonSlots(
-        pledge.addons.map((a: { addonId: string; quantity: number }) => ({ id: a.addonId, quantity: a.quantity }))
-      ).catch(err =>
-        whopConfirmLogger.error({ err: String(err) }, "claimAddonSlots failed")
-      );
-    }
-
-    const whopBackerNumber = await assignBackerNumber(pledge.projectId, pledge.id).catch(err => {
-      whopConfirmLogger.error({ err: String(err) }, "assignBackerNumber failed");
-      return null;
-    });
-
-    await notifyPledgeReceived(pledge.projectId, pledge.project.creatorId, pledge.user.name || "A backer", Number(pledge.amount)).catch(
-      err => whopConfirmLogger.error({ err: String(err) }, "notifyPledgeReceived failed")
-    );
-
-    const projectIsFunded = Number(updatedProject.currentAmount) >= Number(updatedProject.goalAmount);
-    const justReachedGoal =
-      projectIsFunded &&
-      Number(updatedProject.currentAmount) - Number(pledge.amount) < Number(updatedProject.goalAmount);
-
-    if (justReachedGoal) {
-      await notifyProjectFunded(pledge.projectId).catch(err =>
-        whopConfirmLogger.error({ err: String(err) }, "notifyProjectFunded failed")
-      );
-    }
-
-    // Send confirmation email
-    try {
-      const pledgeConfirmEnabled = await isEmailTypeEnabled("pledgeConfirmation");
-      if (pledgeConfirmEnabled && pledge.user.email) {
-        const shippingData = pledge.shippingAddress
-          ? (pledge.shippingAddress as Record<string, string>)
-          : null;
-
-        await sendPledgeConfirmationEmail(
-          pledge.user.email,
-          pledge.user.name || "Backer",
-          pledge.project.title,
-          pledge.project.slug,
-          Number(pledge.amount),
-          pledge.reward?.title || null,
-          true, // chargedImmediately
-          pledge.project.imageUrl,
-          pledge.project.currency || "USD",
-          [],
-          shippingData
-            ? {
-                name: shippingData.name || null,
-                address: shippingData.line1 || shippingData.address || null,
-                city: shippingData.city || null,
-                state: shippingData.state || null,
-                postalCode: shippingData.postalCode || shippingData.zip || null,
-                country: shippingData.country || null,
-              }
-            : null,
-          pledge.project.creator.vanityUrl
-            ? `/${pledge.project.creator.vanityUrl}/${pledge.project.slug}`
-            : undefined,
-          undefined,
-          undefined,
-          "PAYPAL", // closest analog for Whop (card payment)
-          whopBackerNumber ?? undefined
-        );
-
-        await db.emailLog.create({
-          data: {
-            type: "PLEDGE_CONFIRMATION",
-            recipientEmail: pledge.user.email,
-            subject: `Your pledge to "${pledge.project.title}" is confirmed!`,
-            userId: pledge.userId,
-            projectId: pledge.project.id,
-            pledgeId: pledge.id,
-          },
-        });
-      }
-    } catch (emailErr) {
-      whopConfirmLogger.error({ err: String(emailErr) }, "Failed to send Whop confirmation email");
-    }
-
-    whopConfirmLogger.info({ pledgeId }, "Whop pledge confirmed successfully");
+    whopConfirmLogger.info({ pledgeId, alreadyCompleted: !done.completed }, "Whop pledge confirmed successfully");
     return NextResponse.json({ success: true });
   } catch (error) {
     whopConfirmLogger.error({ err: formatError(error) }, "Error confirming Whop pledge");

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, cleanup, act } from "@testing-library/react";
+import { render, screen, waitFor, cleanup, act, fireEvent } from "@testing-library/react";
 
 /**
  * Wiring test for the Whop card form.
@@ -168,8 +168,10 @@ describe("WhopPaymentForm", () => {
     expect(JSON.parse(init.body)).toEqual({ setupIntentId: "sint_9" });
   });
 
-  it("passes on our server's reason when the confirm is refused, and never reports success", async () => {
-    apiFetch.mockResolvedValue({ ok: false, status: 409, json: async () => ({ error: "Payment not completed yet" }) });
+  it("keeps asking our server while Whop has not reported the payment yet", async () => {
+    apiFetch
+      .mockResolvedValueOnce({ ok: false, status: 409, json: async () => ({ error: "not yet" }) })
+      .mockResolvedValue({ ok: true, status: 200, json: async () => ({ success: true }) });
     const props = await renderForm();
     await waitFor(() => expect(recorded.mounted).toBe(true));
 
@@ -178,8 +180,46 @@ describe("WhopPaymentForm", () => {
       onComplete({ sessionId: "chs_1", result: "payment", paymentId: "pay_1" });
     });
 
-    await waitFor(() => expect(props.onError).toHaveBeenCalledWith("Payment not completed yet"));
+    await waitFor(() => expect(props.onSuccess).toHaveBeenCalledTimes(1), { timeout: 6000 });
+    expect(apiFetch).toHaveBeenCalledTimes(2);
+    expect(props.onError).not.toHaveBeenCalled();
+  }, 10000);
+
+  it("never tells a backer who has paid to pay again, and never reports success, when the confirm is refused", async () => {
+    apiFetch.mockResolvedValue({ ok: false, status: 401, json: async () => ({ error: "Unauthorized" }) });
+    const props = await renderForm();
+    await waitFor(() => expect(recorded.mounted).toBe(true));
+
+    const onComplete = recorded.checkoutOptions?.onComplete as (p: unknown) => void;
+    await act(async () => {
+      onComplete({ sessionId: "chs_1", result: "payment", paymentId: "pay_1" });
+    });
+
+    await waitFor(() => expect(props.onError).toHaveBeenCalledWith(expect.stringContaining("Do not pay again")));
     expect(props.onSuccess).not.toHaveBeenCalled();
+    // A refusal that asking again will not change is not retried.
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("replaces the card form with a do-not-pay-again notice, and confirms from its Check again button", async () => {
+    apiFetch.mockResolvedValue({ ok: false, status: 401, json: async () => ({ error: "Unauthorized" }) });
+    const props = await renderForm();
+    await waitFor(() => expect(recorded.mounted).toBe(true));
+
+    const onComplete = recorded.checkoutOptions?.onComplete as (p: unknown) => void;
+    await act(async () => {
+      onComplete({ sessionId: "chs_1", result: "payment", paymentId: "pay_1" });
+    });
+
+    const notice = await screen.findByText(/Do not pay again/i);
+    expect(notice).toBeTruthy();
+    expect(screen.queryByText(/Secure checkout powered by Whop/i)).toBeNull();
+
+    apiFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({ success: true }) });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Check again/i }));
+    });
+    await waitFor(() => expect(props.onSuccess).toHaveBeenCalledTimes(1));
   });
 
   it("shows a retry, not a dead form, when Whop refuses to open the checkout", async () => {

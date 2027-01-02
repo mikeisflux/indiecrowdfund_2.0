@@ -21,6 +21,7 @@ import {
 } from "@/lib/payments/divinitycoin";
 import { distributeReadyFilesForProject } from "@/lib/fulfillment/auto-distribute";
 import { chargeWhopSavedPledge, settleWhopPendingCharge } from "@/lib/payments/whop/charge-pledge";
+import { sweepWhopCarts } from "@/lib/payments/whop/paid-carts";
 
 // Charge all PENDING Whop pledges with a saved card for a project that has
 // hit its goal, and finish any charge Whop accepted earlier but had not
@@ -435,6 +436,15 @@ export async function GET(req: NextRequest) {
       );
     }
 
+    // Every campaign, funded or not: record Whop checkouts that were paid
+    // but never reported back to us (the backer's browser lost the
+    // callback). Without this a paid pledge stays an unfinished cart and
+    // the backer pays again.
+    const whopCarts = await sweepWhopCarts("cron-process-funded-campaigns").catch((err) => {
+      cronProcessFundedCampaignsLogger.error({ err: String(err) }, "[Cron] Whop cart sweep failed");
+      return null;
+    });
+
     // Find funded projects that have pending pledges waiting to be charged
     // A project is "funded" when currentAmount >= goalAmount
     const fundedProjectsWithPendingPledges = await db.project.findMany({
@@ -578,6 +588,16 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       ...results,
+      whopCarts: whopCarts
+        ? {
+            examined: whopCarts.examined,
+            recorded: whopCarts.completed.length,
+            cardsCommitted: whopCarts.cardsCommitted.length,
+            chargedTwice: whopCarts.duplicates.length,
+            refundedClosed: whopCarts.refunded.length,
+            whopUnreachable: whopCarts.whopUnreachable,
+          }
+        : null,
       timestamp: new Date().toISOString(),
     });
   } catch (error) {

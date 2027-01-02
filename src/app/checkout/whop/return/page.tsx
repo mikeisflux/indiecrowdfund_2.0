@@ -44,7 +44,7 @@ function WhopReturn() {
     (async () => {
       // Whop can take a moment to report a payment it has just taken, and
       // our confirm answers 409 until it does. Give it a few tries.
-      for (let attempt = 0; attempt < 4; attempt++) {
+      for (let attempt = 0; attempt < 8; attempt++) {
         try {
           const res = await apiFetch(confirmPath, {
             method: "POST",

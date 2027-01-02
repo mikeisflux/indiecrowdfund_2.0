@@ -2,6 +2,7 @@ import Whop from "@whop/sdk";
 import { db } from "@/lib/db";
 import { createWhopSetupCheckout } from "./saved-cards";
 import { getWhopConfig } from "./config";
+import { settleWhopCarts, WhopAlreadyPaidError } from "./paid-carts";
 import { logger } from "@/lib/logger";
 
 const whopCheckoutLogger = logger.child({ module: "whop-checkout" });
@@ -116,15 +117,27 @@ export async function createWhopPayment({
     throw new Error("You have already backed this project. Visit your backer dashboard to manage your pledge.");
   }
 
-  // Clear stale pending Whop carts for this user+project — but ONLY
-  // genuinely stale ones. This used to delete EVERY PENDING Whop pledge
-  // with no age or payment-evidence guard, so a backer double-opening
-  // checkout (second tab, back-button retry) deleted a pledge whose
-  // payment_succeeded webhook was still in flight; the webhook then found
-  // no pledge for metadata.pledgeId and the money was silently dropped.
-  // Keep anything recent enough that a payment could be mid-flight, and
-  // anything already holding a checkout/payment reference or committed.
-  const stalePending = await db.pledge.findMany({
+  // Before another card form opens: did this backer already pay for this
+  // campaign? A payment the site never heard about (the browser callback
+  // was lost) leaves an unfinished cart here and the money at Whop, and a
+  // second checkout charges them again. Ask Whop, record what was paid,
+  // and send the backer to their pledge instead.
+  const earlier = await settleWhopCarts({ source: "new-pledge", userId, projectId, lookbackDays: 3 });
+  if (earlier.completed.length || earlier.cardsCommitted.length) {
+    throw new WhopAlreadyPaidError(earlier.completed[0] ?? earlier.cardsCommitted[0]);
+  }
+  if (earlier.inFlight.length) {
+    throw new Error(
+      "Your earlier payment for this campaign is still being processed. Please wait a few minutes and check your backer dashboard. Do not pay again."
+    );
+  }
+
+  // Unfinished carts from earlier visits. One that never opened a checkout
+  // is deleted once stale. One that did is closed, never deleted, and only
+  // after Whop has just answered that nothing was paid for it: a late
+  // payment still finds its row.
+  const staleBefore = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  const neverOpened = await db.pledge.findMany({
     where: {
       userId,
       projectId,
@@ -133,19 +146,30 @@ export async function createWhopPayment({
       deletedAt: null,
       confirmationEmailSent: false,
       whopPaymentId: null,
-      // A card was saved but the commit has not landed yet: not abandoned.
       whopPaymentMethodId: null,
-      // A live checkout config means the Whop embed may be open right
-      // now. Only reap it once it's stale by age (well past Whop's
-      // session lifetime) — the createdAt bound below.
-      createdAt: { lt: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+      whopCheckoutId: null,
+      createdAt: { lt: staleBefore },
     },
     select: { id: true },
   });
-  if (stalePending.length > 0) {
-    const ids = stalePending.map(p => p.id);
+  if (neverOpened.length > 0) {
+    const ids = neverOpened.map(p => p.id);
     await db.pledgeAddon.deleteMany({ where: { pledgeId: { in: ids } } });
-    await db.pledge.deleteMany({ where: { id: { in: ids } } });
+    await db.pledge.deleteMany({ where: { id: { in: ids }, whopCheckoutId: null, confirmationEmailSent: false } });
+  }
+  if (!earlier.whopUnreachable && earlier.unpaid.length > 0) {
+    await db.pledge.updateMany({
+      where: {
+        id: { in: earlier.unpaid },
+        status: "PENDING",
+        confirmationEmailSent: false,
+        whopPaymentId: null,
+        whopPaymentMethodId: null,
+        chargedImmediately: true,
+        createdAt: { lt: staleBefore },
+      },
+      data: { status: "FAILED", lastFailureReason: "Checkout was not completed (abandoned cart cleared)" },
+    });
   }
 
   // Create pending pledge

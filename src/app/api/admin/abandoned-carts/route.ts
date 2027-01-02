@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { logger } from "@/lib/logger";
 import { auditLog } from "@/lib/audit";
 import { clearAbandonedCarts, countAbandonedCarts } from "@/lib/pledges/abandoned-carts";
+import { sweepWhopCarts, WHOP_CART_FULL_LOOKBACK_DAYS } from "@/lib/payments/whop/paid-carts";
 
 const log = logger.child({ module: "admin-abandoned-carts" });
 
@@ -51,6 +52,13 @@ export async function POST(req: NextRequest) {
     const skipIds = Array.isArray(body.skipIds)
       ? body.skipIds.filter((id): id is string => typeof id === "string" && id.length <= 64)
       : [];
+
+    // First record any Whop checkout that was paid but never reported back,
+    // so what is left in the list really is unfinished (or a second charge
+    // to refund). Once per click, not once per batch.
+    if (!dryRun && skipIds.length === 0) {
+      await sweepWhopCarts("admin", WHOP_CART_FULL_LOOKBACK_DAYS).catch((err) => log.error({ err: String(err) }, "Whop cart sweep failed"));
+    }
 
     const result = await clearAbandonedCarts({ dryRun, skipIds, source: "admin" });
 
