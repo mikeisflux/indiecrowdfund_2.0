@@ -48,6 +48,17 @@ export function ErrorReporter() {
       /Applebot/i,
       /PetalBot/i,
       /facebookexternalhit/i,
+      // Meta's page renderer. Like Googlebot's, it answers some of its own
+      // sub-requests with an empty 500 that never reached our server; one
+      // was reported as "HTTP 500" on a project page's data request.
+      /meta-webindexer/i,
+      /meta-externalagent/i,
+      /meta-externalfetcher/i,
+      /Facebot/i,
+      // Any crawler that announces itself the conventional way, with a
+      // contact address: "(compatible; name/1.0; +https://…)". No browser
+      // a person uses sends "+http" in its user agent.
+      /\+https?:\/\//i,
       /Chrome-Lighthouse/i,
       /HeadlessChrome/i,
     ];
