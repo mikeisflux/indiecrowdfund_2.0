@@ -4,6 +4,7 @@ import { logger } from "@/lib/logger";
 import { auditLog } from "@/lib/audit";
 import { clearAbandonedCarts, countAbandonedCarts } from "@/lib/pledges/abandoned-carts";
 import { sweepWhopCarts, WHOP_CART_FULL_LOOKBACK_DAYS } from "@/lib/payments/whop/paid-carts";
+import { runWhopPaymentsAudit } from "@/lib/payments/whop/payments-audit";
 
 const log = logger.child({ module: "admin-abandoned-carts" });
 
@@ -49,6 +50,7 @@ export async function POST(req: NextRequest) {
 
     const body = (await req.json().catch(() => ({}))) as { dryRun?: unknown; skipIds?: unknown };
     const dryRun = body.dryRun === true;
+    let whopUnmatched: number | null = null;
     const skipIds = Array.isArray(body.skipIds)
       ? body.skipIds.filter((id): id is string => typeof id === "string" && id.length <= 64)
       : [];
@@ -58,6 +60,13 @@ export async function POST(req: NextRequest) {
     // to refund). Once per click, not once per batch.
     if (!dryRun && skipIds.length === 0) {
       await sweepWhopCarts("admin", WHOP_CART_FULL_LOOKBACK_DAYS).catch((err) => log.error({ err: String(err) }, "Whop cart sweep failed"));
+      // Then the other direction: every payment Whop holds must match an
+      // order here. Anything that does not is reported to admins.
+      const audit = await runWhopPaymentsAudit("admin", WHOP_CART_FULL_LOOKBACK_DAYS, { force: true }).catch((err) => {
+        log.error({ err: String(err) }, "Whop payments audit failed");
+        return null;
+      });
+      if (audit && !audit.whopUnreachable) whopUnmatched = audit.findings.length;
     }
 
     const result = await clearAbandonedCarts({ dryRun, skipIds, source: "admin" });
@@ -79,7 +88,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    return NextResponse.json(result);
+    return NextResponse.json({ ...result, whopUnmatched });
   } catch (error) {
     log.error({ err: String(error) }, "abandoned carts POST failed");
     return NextResponse.json({ error: "Failed to clear abandoned carts" }, { status: 500 });

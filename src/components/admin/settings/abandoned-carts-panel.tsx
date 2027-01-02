@@ -89,6 +89,12 @@ export function AbandonedCartsPanel({ autoRunSignal = 0 }: { autoRunSignal?: num
             toast.error(data.error || "Could not clear abandoned carts");
             break;
           }
+          if (typeof data.whopUnmatched === "number" && data.whopUnmatched > 0) {
+            toast.warning(
+              `${data.whopUnmatched} Whop payment${data.whopUnmatched === 1 ? " does" : "s do"} not match an order. The list is in your notifications and email.`,
+              { duration: 15000 }
+            );
+          }
           totals.deleted += data.deleted || 0;
           totals.retired += data.retired || 0;
           totals.keptPaid += data.keptPaid || 0;

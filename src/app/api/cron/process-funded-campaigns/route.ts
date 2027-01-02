@@ -22,6 +22,7 @@ import {
 import { distributeReadyFilesForProject } from "@/lib/fulfillment/auto-distribute";
 import { chargeWhopSavedPledge, settleWhopPendingCharge } from "@/lib/payments/whop/charge-pledge";
 import { sweepWhopCarts } from "@/lib/payments/whop/paid-carts";
+import { runWhopPaymentsAudit } from "@/lib/payments/whop/payments-audit";
 
 // Charge all PENDING Whop pledges with a saved card for a project that has
 // hit its goal, and finish any charge Whop accepted earlier but had not
@@ -445,6 +446,13 @@ export async function GET(req: NextRequest) {
       return null;
     });
 
+    // And the other direction, hourly: every payment Whop holds must match
+    // an order here. It reports; it changes nothing.
+    const whopAudit = await runWhopPaymentsAudit("cron-process-funded-campaigns").catch((err) => {
+      cronProcessFundedCampaignsLogger.error({ err: String(err) }, "[Cron] Whop payments audit failed");
+      return null;
+    });
+
     // Find funded projects that have pending pledges waiting to be charged
     // A project is "funded" when currentAmount >= goalAmount
     const fundedProjectsWithPendingPledges = await db.project.findMany({
@@ -597,6 +605,9 @@ export async function GET(req: NextRequest) {
             refundedClosed: whopCarts.refunded.length,
             whopUnreachable: whopCarts.whopUnreachable,
           }
+        : null,
+      whopAudit: whopAudit
+        ? { paymentsSeen: whopAudit.paymentsSeen, unmatched: whopAudit.findings.length, whopUnreachable: whopAudit.whopUnreachable }
         : null,
       timestamp: new Date().toISOString(),
     });
