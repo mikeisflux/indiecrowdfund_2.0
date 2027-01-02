@@ -185,6 +185,14 @@ webhook was not delivering. He saw no confirmation, so he paid again.
   pay again" with a "Check again" button. Never show a backer who has just
   paid a message that reads as a failed payment.
 - A fully refunded Whop payment is not a paid cart (`classifyWhopPayment`).
+- The Whop webhook lives at `/api/webhooks/whop` (`/api/whop/webhook` is
+  the same handler, kept because the Whop dashboard once pointed there).
+  Whop signs the Standard Webhooks way (`webhook-id`, `webhook-timestamp`,
+  `webhook-signature`); verify with `verifyWhopWebhook` in
+  `src/lib/payments/whop/config.ts`, never a hand-rolled check. Whop names
+  events with a dot (`refund.created`); the handler turns dots into
+  underscores before matching, so write cases with underscores. A webhook
+  that answers anything but 2xx for long is switched off by Whop, silently.
 
 ### Abandoned carts — never clear one that was paid
 

@@ -23,6 +23,7 @@ const maintenanceBypassRoutes = [
 // Routes that are exempt from CSRF protection (webhooks, analytics, etc.)
 const csrfExemptRoutes = [
   "/api/webhooks",
+  "/api/whop/webhook", // the Whop webhook's old address; same signed handler as /api/webhooks/whop
   "/api/stripe",
   "/api/health",
   "/api/track", // Analytics tracking endpoint

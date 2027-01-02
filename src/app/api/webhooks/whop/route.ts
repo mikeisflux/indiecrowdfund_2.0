@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { unwindCountedPledge } from "@/lib/payments/unwind-counted-pledge";
 import { applyChargeback, findPledgeForDispute } from "@/lib/payments/chargebacks";
-import { getWhopConfig, verifyWhopWebhookSignature } from "@/lib/payments/whop";
+import { getWhopConfig, verifyWhopWebhook } from "@/lib/payments/whop";
+import { completePaidWhopPledge } from "@/lib/payments/whop/paid-carts";
 import { claimRewardSlot, claimAddonSlots, assignBackerNumber } from "@/lib/payments/rewards";
 import { notifyPledgeReceived, notifyProjectFunded } from "@/lib/notifications";
 import { logger } from "@/lib/logger";
@@ -49,10 +50,11 @@ export async function POST(req: NextRequest) {
       whopWebhookLogger.error("Whop webhook secret not configured — rejecting unauthenticated webhook");
       return NextResponse.json({ error: "Webhook secret not configured" }, { status: 500 });
     }
-    const signature = req.headers.get("whop-signature") || req.headers.get("x-whop-signature");
-    const isValid = await verifyWhopWebhookSignature(rawBody, signature, config.webhookSecret);
-    if (!isValid) {
-      whopWebhookLogger.warn("Whop webhook signature verification failed");
+    const check = verifyWhopWebhook(rawBody, req.headers, config.webhookSecret);
+    if (!check.valid) {
+      // Header names only, never values: enough to see what Whop sent.
+      const signatureHeaders = [...req.headers.keys()].filter((h) => /webhook|signature|whop/i.test(h));
+      whopWebhookLogger.warn({ reason: check.reason, signatureHeaders }, "Whop webhook signature verification failed");
       return NextResponse.json({ error: "Invalid signature" }, { status: 400 });
     }
   } catch (configErr) {
@@ -68,8 +70,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 
-  const eventType = event.type;
-  const eventId = event.id;
+  // Whop's API names events with a dot ("refund.created"); its older
+  // webhooks used underscores ("refund_created"). Several cases below only
+  // spelled one form, so a refund or dispute sent the other way fell
+  // through unhandled. One spelling from here on.
+  const eventType = typeof event.type === "string" ? event.type.replace(/\./g, "_") : "";
+  // A Standard Webhooks delivery carries its id in a header.
+  const eventId = event.id || req.headers.get("webhook-id") || undefined;
 
   whopWebhookLogger.info({ eventType, eventId }, "Whop webhook received");
 
@@ -204,53 +211,19 @@ export async function POST(req: NextRequest) {
         // pre-fix behavior for the already-confirmed case.
         if (pledge.status === "COMPLETED") break;
 
-        // Atomically mark as confirmed
-        const result = await db.pledge.updateMany({
-          where: { id: pledgeId, confirmationEmailSent: false },
-          data: { status: "COMPLETED", confirmationEmailSent: true },
-        });
-
-        if (result.count === 0) break;
-
-        const updatedProject = await db.project.update({
-          where: { id: pledge.projectId },
-          data: {
-            currentAmount: { increment: Number(pledge.amount) },
-            backerCount: { increment: 1 },
-          },
-        });
-
-        if (pledge.rewardId) {
-          await claimRewardSlot(pledge.rewardId).catch(err =>
-            whopWebhookLogger.error({ err: String(err) }, "claimRewardSlot failed")
-          );
+        // Record it through the one place that records a paid Whop
+        // checkout. It counts the pledge, claims the reward, emails the
+        // backer, and refuses to count a second charge from a backer who
+        // already has a pledge on this campaign (that one is flagged for a
+        // refund instead).
+        const done = await completePaidWhopPledge({ pledgeId, paymentId: whopPaymentId ?? null, source: "whop-webhook" });
+        if (!done.ok) {
+          whopWebhookLogger.error({ pledgeId, err: done.error }, "Whop payment succeeded but the pledge could not be recorded");
+          break;
         }
-
-        if (pledge.addons?.length) {
-          await claimAddonSlots(
-            pledge.addons.map((a: { addonId: string; quantity: number }) => ({ id: a.addonId, quantity: a.quantity }))
-          ).catch(err =>
-            whopWebhookLogger.error({ err: String(err) }, "claimAddonSlots failed")
-          );
-        }
-
-        await assignBackerNumber(pledge.projectId, pledge.id).catch(err =>
-          whopWebhookLogger.error({ err: String(err) }, "assignBackerNumber failed")
-        );
-
-        await notifyPledgeReceived(pledge.projectId, pledge.project.creatorId, "A backer", Number(pledge.amount)).catch(
-          err => whopWebhookLogger.error({ err: String(err) }, "notifyPledgeReceived failed")
-        );
-
-        const projectIsFunded = Number(updatedProject.currentAmount) >= Number(updatedProject.goalAmount);
-        const justReachedGoal =
-          projectIsFunded &&
-          Number(updatedProject.currentAmount) - Number(pledge.amount) < Number(updatedProject.goalAmount);
-
-        if (justReachedGoal) {
-          await notifyProjectFunded(pledge.projectId).catch(err =>
-            whopWebhookLogger.error({ err: String(err) }, "notifyProjectFunded failed")
-          );
+        if (done.duplicateOf) {
+          whopWebhookLogger.warn({ pledgeId, duplicateOf: done.duplicateOf }, "Whop payment is a second charge; not counted");
+          break;
         }
 
         whopWebhookLogger.info({ pledgeId }, "Whop payment succeeded — pledge confirmed");
